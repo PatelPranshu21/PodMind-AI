@@ -1,0 +1,88 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: podmind-db
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: "0.5"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-podmind}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-podmind_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-podmind_db}
+    ports:
+      - "${POSTGRES_PORT:-5439}:5432"
+    volumes:
+      - podmind_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-podmind} -d ${POSTGRES_DB:-podmind_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: podmind-backend
+    restart: unless-stopped
+    mem_limit: 1g
+    cpus: "1.0"
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    env_file:
+      - ./backend/.env.example
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-podmind}:${POSTGRES_PASSWORD:-podmind_dev_password}@db:5432/${POSTGRES_DB:-podmind_db}
+      CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      YOUTUBE_MIN_EPISODE_DURATION_SECONDS: ${YOUTUBE_MIN_EPISODE_DURATION_SECONDS:-600}
+      MONITORING_ENABLED: ${MONITORING_ENABLED:-true}
+      MONITORING_INTERVAL_HOURS: ${MONITORING_INTERVAL_HOURS:-5}
+      AUTO_PROCESS_ON_DISCOVERY: ${AUTO_PROCESS_ON_DISCOVERY:-true}
+      AI_ANALYSIS_ENABLED: ${AI_ANALYSIS_ENABLED:-false}
+      RSS_AUDIO_TRANSCRIPTION_ENABLED: ${RSS_AUDIO_TRANSCRIPTION_ENABLED:-false}
+      WHISPER_MODEL: ${WHISPER_MODEL:-base}
+      WHISPER_DEVICE: cpu
+      WHISPER_DOWNLOAD_ENABLED: ${WHISPER_DOWNLOAD_ENABLED:-false}
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai_compatible}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://openrouter.ai/api/v1}
+      LLM_MODEL: ${LLM_MODEL:-google/gemma-4-26b-a4b-it:free}
+      LLM_CHAT_MODEL: ${LLM_CHAT_MODEL:-google/gemma-4-26b-a4b-it:free}
+      LLM_CHAT_MAX_TOKENS: ${LLM_CHAT_MAX_TOKENS:-1200}
+      LLM_CHAT_TEMPERATURE: ${LLM_CHAT_TEMPERATURE:-0.2}
+      EMAIL_ENABLED: ${EMAIL_ENABLED:-false}
+      EMAIL_SCHEDULER_ENABLED: ${EMAIL_SCHEDULER_ENABLED:-false}
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-smtp}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@podmind.local}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-PodMind AI}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: podmind-frontend
+    restart: unless-stopped
+    environment:
+      VITE_API_BASE_URL: http://localhost:8000
+    ports:
+      - "5173:5173"
+    depends_on:
+      - backend
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+
+volumes:
+  podmind_postgres_data:
