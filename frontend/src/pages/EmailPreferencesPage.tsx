@@ -155,7 +155,7 @@ export function EmailPreferencesPage() {
 
             <form
               onSubmit={handleSave}
-              className="space-y-5 rounded-2xl border border-slate-800 bg-slate-900/60 p-6"
+              className="space-y-5 pm-card p-6"
             >
               <div className="flex items-center justify-between">
                 <div>
@@ -169,7 +169,7 @@ export function EmailPreferencesPage() {
                     type="checkbox"
                     checked={enabled}
                     onChange={(e) => setEnabled(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-600 bg-slate-950 text-indigo-600"
+                    className="h-4 w-4 rounded border-slate-600 bg-[#050814] text-indigo-600"
                   />
                   Enable Digest
                 </label>
@@ -181,7 +181,7 @@ export function EmailPreferencesPage() {
                   <select
                     value={frequency}
                     onChange={(e) => setFrequency(e.target.value as "daily" | "weekly")}
-                    className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                    className="mt-1.5 w-full rounded-lg border border-slate-700 bg-[#050814] px-3 py-2 text-sm text-white"
                   >
                     <option value="daily">Daily</option>
                     <option value="weekly">Weekly</option>
@@ -196,7 +196,7 @@ export function EmailPreferencesPage() {
                     type="time"
                     value={deliveryTime}
                     onChange={(e) => setDeliveryTime(e.target.value)}
-                    className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                    className="mt-1.5 w-full rounded-lg border border-slate-700 bg-[#050814] px-3 py-2 text-sm text-white"
                   />
                 </div>
 
@@ -205,7 +205,7 @@ export function EmailPreferencesPage() {
                   <select
                     value={timezone}
                     onChange={(e) => setTimezone(e.target.value)}
-                    className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                    className="mt-1.5 w-full rounded-lg border border-slate-700 bg-[#050814] px-3 py-2 text-sm text-white"
                   >
                     {COMMON_TIMEZONES.map((tz) => (
                       <option key={tz} value={tz}>
@@ -223,7 +223,7 @@ export function EmailPreferencesPage() {
                     <select
                       value={weeklyDay}
                       onChange={(e) => setWeeklyDay(e.target.value)}
-                      className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm capitalize text-white"
+                      className="mt-1.5 w-full rounded-lg border border-slate-700 bg-[#050814] px-3 py-2 text-sm capitalize text-white"
                     >
                       {WEEKDAYS.map((day) => (
                         <option key={day} value={day}>
@@ -244,7 +244,7 @@ export function EmailPreferencesPage() {
                     max={20}
                     value={maxRecs}
                     onChange={(e) => setMaxRecs(Number(e.target.value))}
-                    className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                    className="mt-1.5 w-full rounded-lg border border-slate-700 bg-[#050814] px-3 py-2 text-sm text-white"
                   />
                 </div>
               </div>
@@ -290,7 +290,7 @@ export function EmailPreferencesPage() {
             </form>
 
             {preview && (
-              <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
+              <section className="pm-card p-6">
                 <div className="mb-3 flex items-center justify-between">
                   <div>
                     <h3 className="text-sm font-semibold text-white">Digest Preview</h3>
@@ -303,17 +303,17 @@ export function EmailPreferencesPage() {
                   title="Email Digest Preview"
                   srcDoc={preview.html_body}
                   sandbox=""
-                  className="h-96 w-full rounded-xl border border-slate-800 bg-slate-950"
+                  className="h-96 w-full rounded-xl border border-slate-800 bg-[#050814]"
                 />
               </section>
             )}
 
-            <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
+            <section className="pm-card p-6">
               <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-300">
                 Delivery History
               </h3>
               {history.length === 0 ? (
-                <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/50 p-6 text-center">
+                <div className="mt-4 rounded-xl border border-slate-800 bg-[#050814]/50 p-6 text-center">
                   <Mail className="mx-auto h-6 w-6 text-slate-500" />
                   <p className="mt-2 text-xs text-slate-400">No digest emails sent yet.</p>
                 </div>
@@ -322,7 +322,7 @@ export function EmailPreferencesPage() {
                   {history.map((item) => (
                     <div
                       key={item.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/50 p-3.5 text-xs"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#050814]/50 p-3.5 text-xs"
                     >
                       <div>
                         <p className="font-medium text-white">

@@ -1,6 +1,8 @@
+from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.security import get_current_user
@@ -13,7 +15,28 @@ from app.schemas.recommendation import (
     RecommendationRead,
     RecommendationsData,
 )
+from app.services.clip_watch_service import clip_watch_service
 from app.services.recommendation_service import recommendation_service
+
+
+class ClipProgressPayload(BaseModel):
+    episode_id: UUID
+    start_seconds: int = Field(ge=0)
+    end_seconds: int = Field(gt=0)
+    played_seconds: float = Field(ge=0.0)
+
+
+class ClipWatchRead(BaseModel):
+    episode_id: UUID
+    start_seconds: int
+    end_seconds: int
+    clip_key: str
+    played_seconds: float
+    progress_ratio: float
+    is_watched: bool
+    watched_at: datetime | None = None
+
+    model_config = {"from_attributes": True}
 
 router = APIRouter(prefix="/recommendations", tags=["Recommendations"])
 
@@ -42,7 +65,7 @@ def list_recommendations(
 
 @router.get("/clips", response_model=APIResponse[PersonalizedClipsData])
 def list_personalized_clips(
-    limit: int = Query(default=12, ge=1, le=30),
+    limit: int = Query(default=12, ge=1, le=50),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> APIResponse[PersonalizedClipsData]:
@@ -74,6 +97,26 @@ def generate_recommendations(
 ) -> APIResponse[RecommendationGenerateSummary]:
     summary = recommendation_service.generate_for_user(db, current_user)
     return APIResponse(message="Recommendations generated.", data=summary)
+
+
+@router.post("/clips/progress", response_model=APIResponse[ClipWatchRead])
+def record_clip_watch_progress(
+    payload: ClipProgressPayload,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> APIResponse[ClipWatchRead]:
+    record = clip_watch_service.record_progress(
+        db,
+        user_id=current_user.id,
+        episode_id=payload.episode_id,
+        start_seconds=payload.start_seconds,
+        end_seconds=payload.end_seconds,
+        played_seconds=payload.played_seconds,
+    )
+    return APIResponse(
+        message="Clip playback progress recorded.",
+        data=ClipWatchRead.model_validate(record),
+    )
 
 
 @router.get("/{recommendation_id}", response_model=APIResponse[RecommendationRead])

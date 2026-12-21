@@ -8,6 +8,7 @@ from fastapi import status
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
+from app.core.config import get_settings
 from app.core.exceptions import AppException
 from app.models.channel import UserChannel
 from app.models.discovery import Episode, ProcessingJob, UserPodcastFeed
@@ -529,6 +530,10 @@ class RecommendationService:
                 .where(
                     ProcessingJob.status.in_(["completed", "analysis_pending"]),
                     or_(EpisodeAnalysis.id.is_not(None), EpisodeTranscript.id.is_not(None)),
+                    or_(
+                        Episode.source_type != "youtube",
+                        Episode.duration_seconds > get_settings().YOUTUBE_MIN_EPISODE_DURATION_SECONDS,
+                    ),
                 )
                 .order_by(Episode.published_at.desc().nullslast())
                 .limit(200)
@@ -874,9 +879,16 @@ class RecommendationService:
                     joinedload(Episode.channel),
                     joinedload(Episode.feed),
                 )
-                .where(Episode.id.in_(rec_episode_ids), or_(*conditions))
+                .where(
+                    Episode.id.in_(rec_episode_ids),
+                    or_(*conditions),
+                    or_(
+                        Episode.source_type != "youtube",
+                        Episode.duration_seconds > get_settings().YOUTUBE_MIN_EPISODE_DURATION_SECONDS,
+                    ),
+                )
                 .order_by(Episode.published_at.desc().nullslast())
-                .limit(8)
+                .limit(20)
             )
             .unique()
             .all()
@@ -984,7 +996,8 @@ class RecommendationService:
                 else:
                     groups.append([item])
 
-            for group in groups[:4]:
+            ep_candidates: list[PersonalizedClipRead] = []
+            for group in groups:
                 start_s = group[0][0]
                 end_s = group[-1][1]
                 if end_s <= start_s:
@@ -1019,7 +1032,7 @@ class RecommendationService:
                 )
                 clip_title = f"{primary_interest}: {ep.title[:70]}"
 
-                clips.append(
+                ep_candidates.append(
                     PersonalizedClipRead(
                         episode_id=ep.id,
                         episode_title=ep.title,
@@ -1035,6 +1048,44 @@ class RecommendationService:
                         watch_url=self._build_youtube_timestamp_url(ep.media_url, start_s),
                     )
                 )
+
+            if not ep_candidates:
+                continue
+
+            # Select up to 5 high-scoring, non-overlapping clips across early/middle/late thirds
+            ep_min_s = valid_segs[0][0]
+            ep_max_s = max(s[1] for s in valid_segs)
+            span = max(1.0, ep_max_s - ep_min_s)
+            buckets: list[list[PersonalizedClipRead]] = [[], [], []]
+            for cand in ep_candidates:
+                rel_pos = (cand.start_seconds - ep_min_s) / span
+                b_idx = 0 if rel_pos < (1.0 / 3.0) else (1 if rel_pos < (2.0 / 3.0) else 2)
+                buckets[b_idx].append(cand)
+
+            selected_for_ep: list[PersonalizedClipRead] = []
+
+            def _overlaps(c: PersonalizedClipRead) -> bool:
+                return any(
+                    not (c.end_seconds <= ex.start_seconds or c.start_seconds >= ex.end_seconds)
+                    for ex in selected_for_ep
+                )
+
+            # Pick the best clip from each third (beginning, middle, ending) first
+            for bucket in buckets:
+                bucket.sort(key=lambda c: c.relevance_score, reverse=True)
+                for cand in bucket:
+                    if not _overlaps(cand):
+                        selected_for_ep.append(cand)
+                        break
+
+            # Fill remaining slots (up to 5 max per episode) with highest-scoring non-overlapping clips
+            for cand in sorted(ep_candidates, key=lambda c: c.relevance_score, reverse=True):
+                if len(selected_for_ep) >= 5:
+                    break
+                if not _overlaps(cand):
+                    selected_for_ep.append(cand)
+
+            clips.extend(selected_for_ep)
 
         clips.sort(key=lambda c: c.relevance_score, reverse=True)
         top_clips = clips[:limit]

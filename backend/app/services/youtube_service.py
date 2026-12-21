@@ -400,9 +400,9 @@ class YouTubeService:
                 result.skipped_unavailable_videos += 1
                 continue
 
-            if duration_seconds < threshold:
+            if duration_seconds <= threshold:
                 logger.info(
-                    "Skipping short YouTube video %s (%s): duration=%ds < min=%ds",
+                    "Skipping short YouTube video %s (%s): duration=%ds <= min=%ds",
                     video.video_id,
                     video.title,
                     duration_seconds,

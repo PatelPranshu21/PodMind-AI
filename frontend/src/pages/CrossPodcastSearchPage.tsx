@@ -152,7 +152,7 @@ export function CrossPodcastSearchPage() {
   return (
     <DashboardLayout title="Cross-Podcast Search & Comparison">
       <div className="mx-auto max-w-6xl space-y-6">
-        <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
+        <section className="pm-card p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-lg font-semibold text-white">
@@ -168,7 +168,7 @@ export function CrossPodcastSearchPage() {
                 <select
                   value={activeId ?? ""}
                   onChange={(e) => void handleSelectConversation(e.target.value)}
-                  className="max-w-[200px] rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
+                  className="max-w-[200px] rounded-lg border border-slate-700 bg-[#050814] px-2.5 py-1.5 text-xs text-slate-200"
                 >
                   {conversations.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -206,13 +206,13 @@ export function CrossPodcastSearchPage() {
                 onChange={(e) => setQuery(e.target.value)}
                 maxLength={1000}
                 placeholder='e.g., "Compare how different speakers explain RAG and fine-tuning"'
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2.5 pl-10 pr-4 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-700 bg-[#050814] py-2.5 pl-10 pr-4 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
               />
             </div>
             <select
               value={sourceFilter}
               onChange={(e) => setSourceFilter(e.target.value as "" | "youtube" | "rss")}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200"
+              className="rounded-lg border border-slate-700 bg-[#050814] px-3 py-2 text-xs text-slate-200"
             >
               <option value="">All Sources</option>
               <option value="youtube">YouTube Only</option>
@@ -234,7 +234,7 @@ export function CrossPodcastSearchPage() {
         {loading ? (
           <LoadingState message="Loading cross-podcast search history..." />
         ) : messages.length === 0 ? (
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-10 text-center">
+          <div className="pm-card/50 p-10 text-center">
             <Layers className="mx-auto h-8 w-8 text-indigo-400" />
             <h3 className="mt-3 text-base font-semibold text-white">
               Ask across multiple podcast episodes
@@ -257,7 +257,7 @@ export function CrossPodcastSearchPage() {
               ) : (
                 <div
                   key={msg.id}
-                  className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-6"
+                  className="space-y-4 pm-card p-6"
                 >
                   {msg.single_episode_only && (
                     <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
@@ -326,7 +326,7 @@ export function CrossPodcastSearchPage() {
                           return (
                             <div
                               key={cit.id ?? idx}
-                              className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 text-xs"
+                              className="rounded-xl border border-slate-800 bg-[#060a18]/80 backdrop-blur-sm p-3.5 text-xs"
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span className="truncate font-semibold text-indigo-300">

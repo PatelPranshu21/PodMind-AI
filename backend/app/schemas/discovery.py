@@ -78,6 +78,10 @@ class MonitoringStatusData(BaseModel):
     automation_paused: bool = False
     auto_process_on_discovery: bool = False
     ai_analysis_enabled: bool = False
+    ai_analysis_status: str = "not_enabled"
+    ai_analysis_error: str | None = None
+    monitoring_status: str = "not_enabled"
+    monitoring_error: str | None = None
     youtube_api_configured: bool
     last_checked_at: datetime | None = None
     next_scheduled_check_at: datetime | None = None

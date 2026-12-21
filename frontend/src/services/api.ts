@@ -1,6 +1,6 @@
 import axios, { type AxiosError, type InternalAxiosRequestConfig } from "axios";
 
-const baseURL = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
+const baseURL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 export const AUTH_TOKEN_KEY = "podmind_access_token";
 export const AUTH_EXPIRED_EVENT = "podmind:auth-expired";
 

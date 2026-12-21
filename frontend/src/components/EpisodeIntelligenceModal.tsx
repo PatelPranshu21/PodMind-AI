@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type ChangeEvent } from "react";
+import { createPortal } from "react-dom";
 import {
   X,
   Sparkles,
@@ -171,9 +172,32 @@ export function EpisodeIntelligenceModal({ episode, onClose }: EpisodeIntelligen
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl">
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
+  const modalContent = (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Episode intelligence for ${episode.title}`}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-[#050814]/80 p-4 backdrop-blur-md"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="relative z-10 flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden pm-card shadow-2xl"
+      >
         <div className="flex items-start justify-between gap-4 border-b border-slate-800 p-5">
           <div className="min-w-0">
             <span className="text-xs font-medium text-indigo-400">{episode.source_name}</span>
@@ -213,7 +237,7 @@ export function EpisodeIntelligenceModal({ episode, onClose }: EpisodeIntelligen
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/50 px-5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-[#050814]/50 px-5 py-3">
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -389,7 +413,7 @@ export function EpisodeIntelligenceModal({ episode, onClose }: EpisodeIntelligen
                       return (
                         <div
                           key={h.id}
-                          className="rounded-xl border border-slate-800 bg-slate-950/60 p-4"
+                          className="rounded-xl border border-slate-800 bg-[#060a18]/80 backdrop-blur-sm p-4"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <h5 className="text-sm font-semibold text-white">{h.title}</h5>
@@ -457,7 +481,7 @@ export function EpisodeIntelligenceModal({ episode, onClose }: EpisodeIntelligen
                 </button>
               </div>
             ) : (
-              <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-8 text-center">
+              <div className="rounded-xl border border-slate-800 bg-[#050814]/50 p-8 text-center">
                 <Sparkles className="mx-auto h-7 w-7 text-slate-500" />
                 <p className="mt-2 text-sm font-medium text-slate-200">
                   {statusData?.has_transcript
@@ -485,7 +509,7 @@ export function EpisodeIntelligenceModal({ episode, onClose }: EpisodeIntelligen
               {transcript.segments.map((seg) => (
                 <div
                   key={seg.id}
-                  className="flex gap-3 rounded-lg border border-slate-800/70 bg-slate-950/40 p-3 text-xs"
+                  className="flex gap-3 rounded-lg border border-slate-800/70 bg-[#050814]/40 p-3 text-xs"
                 >
                   {seg.start_seconds !== null && (
                     <span className="shrink-0 font-mono text-indigo-400">
@@ -497,7 +521,7 @@ export function EpisodeIntelligenceModal({ episode, onClose }: EpisodeIntelligen
               ))}
             </div>
           ) : (
-            <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-8 text-center">
+            <div className="rounded-xl border border-slate-800 bg-[#050814]/50 p-8 text-center">
               <FileText className="mx-auto h-7 w-7 text-slate-500" />
               <p className="mt-2 text-sm font-medium text-slate-200">Transcript not available</p>
               <p className="mt-1 text-xs text-slate-400">
@@ -509,4 +533,6 @@ export function EpisodeIntelligenceModal({ episode, onClose }: EpisodeIntelligen
       </div>
     </div>
   );
+
+  return createPortal(modalContent, document.body);
 }

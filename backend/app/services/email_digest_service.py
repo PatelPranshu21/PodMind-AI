@@ -4,7 +4,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import status
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -29,6 +29,7 @@ from app.schemas.email_digest import (
     EmailDigestPreferenceUpdate,
     EmailHistoryData,
 )
+from app.services.clip_watch_service import clip_watch_service
 from app.services.email_provider import EmailDeliveryError, email_provider
 from app.services.email_templates import render_digest_email
 from app.services.recommendation_service import recommendation_service
@@ -106,23 +107,57 @@ class EmailDigestService:
         pref.enabled = False
         db.commit()
 
+    @staticmethod
+    def _clip_dedup_key(episode_id: UUID, start_seconds: float, end_seconds: float) -> str:
+        return f"clip:{episode_id}:{int(start_seconds)}:{int(end_seconds)}"
+
+    @staticmethod
+    def _get_active_subscription_maps(
+        db: Session, user_id: UUID
+    ) -> tuple[dict[UUID, datetime], dict[UUID, datetime]]:
+        """Return ({channel_id: followed_at}, {feed_id: followed_at}) for the user's active subscriptions."""
+        ch_rows = db.execute(
+            select(UserChannel.channel_id, UserChannel.created_at).where(
+                UserChannel.user_id == user_id
+            )
+        ).all()
+        feed_rows = db.execute(
+            select(UserPodcastFeed.feed_id, UserPodcastFeed.created_at).where(
+                UserPodcastFeed.user_id == user_id
+            )
+        ).all()
+        return (
+            {cid: ts for cid, ts in ch_rows},
+            {fid: ts for fid, ts in feed_rows},
+        )
+
     def get_eligible_recommendations(
         self, db: Session, user: User, pref: EmailDigestPreference
     ):
-        # 1. Restrict strictly to episodes from the user's currently followed sources
-        channel_ids = list(
-            db.scalars(select(UserChannel.channel_id).where(UserChannel.user_id == user.id)).all()
-        )
-        feed_ids = list(
-            db.scalars(
-                select(UserPodcastFeed.feed_id).where(UserPodcastFeed.user_id == user.id)
-            ).all()
-        )
+        # 1. Restrict strictly to episodes from the user's currently followed sources,
+        #    prospectively from each subscription's created_at timestamp.
+        channel_map, feed_map = self._get_active_subscription_maps(db, user.id)
         source_conditions = []
-        if channel_ids:
-            source_conditions.append(Episode.channel_id.in_(channel_ids))
-        if feed_ids:
-            source_conditions.append(Episode.feed_id.in_(feed_ids))
+        for cid, followed_at in channel_map.items():
+            source_conditions.append(
+                and_(
+                    Episode.channel_id == cid,
+                    or_(
+                        Episode.created_at >= followed_at,
+                        Episode.published_at >= followed_at,
+                    ),
+                )
+            )
+        for fid, followed_at in feed_map.items():
+            source_conditions.append(
+                and_(
+                    Episode.feed_id == fid,
+                    or_(
+                        Episode.created_at >= followed_at,
+                        Episode.published_at >= followed_at,
+                    ),
+                )
+            )
         if not source_conditions:
             return []
 
@@ -131,6 +166,7 @@ class EmailDigestService:
             db.scalars(
                 select(EmailDigestDeliveryItem.episode_id).where(
                     EmailDigestDeliveryItem.user_id == user.id,
+                    EmailDigestDeliveryItem.content_type == "episode",
                     EmailDigestDeliveryItem.status.in_(["reserved", "delivered"]),
                 )
             ).all()
@@ -168,16 +204,32 @@ class EmailDigestService:
         rows = list(db.scalars(stmt).unique().all())
         return [recommendation_service._to_read(r) for r in rows]
 
-    @staticmethod
-    def _get_clips_by_episode(db: Session, user: User, recs):
-        """Fetch recommendation-first clips grouped strictly by episode_id (max 3 per episode)."""
+    @classmethod
+    def _get_clips_by_episode(cls, db: Session, user: User, recs):
+        """Fetch recommendation-first clips grouped by episode_id, excluding already delivered clips."""
         rec_ep_ids = {r.episode_id for r in recs}
         if not rec_ep_ids:
             return {}
+        delivered_clip_keys = set(
+            db.scalars(
+                select(EmailDigestDeliveryItem.dedup_key).where(
+                    EmailDigestDeliveryItem.user_id == user.id,
+                    EmailDigestDeliveryItem.content_type == "clip",
+                    EmailDigestDeliveryItem.status.in_(["reserved", "delivered"]),
+                )
+            ).all()
+        )
+        watched_clip_keys = clip_watch_service.get_watched_clip_keys(db, user.id)
+        excluded_clip_keys = delivered_clip_keys | watched_clip_keys
         clips_data = recommendation_service.get_personalized_clips(db, user, limit=30)
         grouped = {}
         for clip in clips_data.items:
             if clip.episode_id in rec_ep_ids:
+                clip_key = cls._clip_dedup_key(
+                    clip.episode_id, clip.start_seconds, clip.end_seconds
+                )
+                if clip_key in excluded_clip_keys:
+                    continue
                 bucket = grouped.setdefault(clip.episode_id, [])
                 if len(bucket) < 3:
                     bucket.append(clip)
@@ -275,7 +327,7 @@ class EmailDigestService:
                 )
                 db.add(outbox)
                 db.flush()
-                # Reserve each episode atomically per user (clear any prior failed reservation first)
+                # Reserve each episode and clip atomically per user (clear any prior failed reservation first)
                 for rec in recs:
                     dedup_key = f"episode:{rec.episode_id}"
                     db.execute(
@@ -295,6 +347,27 @@ class EmailDigestService:
                             status="reserved",
                         )
                     )
+                    for clip in clips_by_ep.get(rec.episode_id, []):
+                        clip_key = self._clip_dedup_key(
+                            clip.episode_id, clip.start_seconds, clip.end_seconds
+                        )
+                        db.execute(
+                            delete(EmailDigestDeliveryItem).where(
+                                EmailDigestDeliveryItem.user_id == user.id,
+                                EmailDigestDeliveryItem.dedup_key == clip_key,
+                                EmailDigestDeliveryItem.status == "failed",
+                            )
+                        )
+                        db.add(
+                            EmailDigestDeliveryItem(
+                                user_id=user.id,
+                                episode_id=rec.episode_id,
+                                outbox_id=outbox.id,
+                                content_type="clip",
+                                dedup_key=clip_key,
+                                status="reserved",
+                            )
+                        )
                 db.flush()
             db.commit()
             db.refresh(outbox)
@@ -303,13 +376,138 @@ class EmailDigestService:
             # Duplicate period_key for this user -> idempotently skip
             return None
 
+    def _revalidate_outbox_subscriptions(
+        self, db: Session, outbox: EmailOutbox, history: EmailDigestHistory | None
+    ) -> bool:
+        """Revalidate active subscriptions immediately before SMTP delivery.
+
+        Returns True if the outbox still has valid content to send, or False if it
+        was skipped because all reserved sources were unfollowed/removed.
+        """
+        # Test digests (period_key starting with 'test:') skip subscription pruning
+        if history is not None and history.period_key.startswith("test:"):
+            return True
+
+        reserved_items = list(
+            db.scalars(
+                select(EmailDigestDeliveryItem).where(
+                    EmailDigestDeliveryItem.outbox_id == outbox.id,
+                    EmailDigestDeliveryItem.status == "reserved",
+                )
+            ).all()
+        )
+        if not reserved_items:
+            return True
+
+        channel_map, feed_map = self._get_active_subscription_maps(db, outbox.user_id)
+        reserved_ep_ids = {item.episode_id for item in reserved_items}
+        episodes = {
+            ep.id: ep
+            for ep in db.scalars(select(Episode).where(Episode.id.in_(reserved_ep_ids))).all()
+        }
+
+        invalid_ep_ids: set[UUID] = set()
+        for ep_id in reserved_ep_ids:
+            ep = episodes.get(ep_id)
+            if ep is None:
+                invalid_ep_ids.add(ep_id)
+                continue
+            still_followed = (
+                (ep.channel_id is not None and ep.channel_id in channel_map)
+                or (ep.feed_id is not None and ep.feed_id in feed_map)
+            )
+            if not still_followed:
+                invalid_ep_ids.add(ep_id)
+
+        # Also check if any reserved clips were watched by the user after digest prep
+        watched_clip_keys = clip_watch_service.get_watched_clip_keys(db, outbox.user_id)
+        watched_reserved_clip_keys = {
+            item.dedup_key
+            for item in reserved_items
+            if item.content_type == "clip" and item.dedup_key in watched_clip_keys
+        }
+
+        if not invalid_ep_ids and not watched_reserved_clip_keys:
+            return True
+
+        # Remove reserved items for unfollowed/removed sources
+        if invalid_ep_ids:
+            db.execute(
+                delete(EmailDigestDeliveryItem).where(
+                    EmailDigestDeliveryItem.outbox_id == outbox.id,
+                    EmailDigestDeliveryItem.episode_id.in_(invalid_ep_ids),
+                )
+            )
+        # Remove reserved items for clips watched since prep (do NOT mark them delivered)
+        if watched_reserved_clip_keys:
+            db.execute(
+                delete(EmailDigestDeliveryItem).where(
+                    EmailDigestDeliveryItem.outbox_id == outbox.id,
+                    EmailDigestDeliveryItem.dedup_key.in_(watched_reserved_clip_keys),
+                )
+            )
+        remaining_ep_ids = reserved_ep_ids - invalid_ep_ids
+        if not remaining_ep_ids:
+            outbox.status = "skipped"
+            outbox.next_retry_at = None
+            outbox.error_message = "Skipped: all subscribed sources were removed before delivery."
+            if history is not None:
+                history.status = "skipped"
+                history.recommendation_count = 0
+                history.error_message = outbox.error_message
+            db.commit()
+            return False
+
+        # Re-render email body with only the remaining valid active-subscription episodes
+        user = db.get(User, outbox.user_id)
+        pref = db.scalar(
+            select(EmailDigestPreference).where(EmailDigestPreference.user_id == outbox.user_id)
+        )
+        if user is not None and pref is not None:
+            rec_rows = list(
+                db.scalars(
+                    select(UserEpisodeRecommendation)
+                    .options(
+                        joinedload(UserEpisodeRecommendation.episode).joinedload(Episode.channel),
+                        joinedload(UserEpisodeRecommendation.episode).joinedload(Episode.feed),
+                        joinedload(UserEpisodeRecommendation.episode).joinedload(Episode.analysis),
+                        joinedload(UserEpisodeRecommendation.episode).joinedload(Episode.highlights),
+                    )
+                    .where(
+                        UserEpisodeRecommendation.user_id == outbox.user_id,
+                        UserEpisodeRecommendation.episode_id.in_(remaining_ep_ids),
+                    )
+                )
+                .unique()
+                .all()
+            )
+            valid_recs = [recommendation_service._to_read(r) for r in rec_rows]
+            clips_by_ep = self._get_clips_by_episode(db, user, valid_recs)
+            subject, html_body, text_body = render_digest_email(
+                recipient_name=user.full_name,
+                frequency=pref.frequency,
+                recommendations=valid_recs,
+                unsubscribe_token=pref.unsubscribe_token,
+                clips_by_episode=clips_by_ep,
+            )
+            outbox.subject = subject
+            outbox.html_body = html_body
+            outbox.text_body = text_body
+            if history is not None:
+                history.recommendation_count = len(valid_recs)
+        db.commit()
+        return True
+
     def deliver_outbox_item(self, db: Session, outbox: EmailOutbox) -> str:
-        """Deliver a single outbox item with idempotency, retry backoff, and permanent failure handling."""
+        """Deliver a single outbox item with idempotency, pre-SMTP subscription check, and retry backoff."""
         if outbox.status == "sent":
             return "sent"
 
         settings = get_settings()
         history = db.get(EmailDigestHistory, outbox.digest_history_id)
+        if not self._revalidate_outbox_subscriptions(db, outbox, history):
+            return "skipped"
+
         now = datetime.now(timezone.utc)
 
         try:

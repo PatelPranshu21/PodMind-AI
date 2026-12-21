@@ -155,7 +155,7 @@ class ChannelService:
             is_short = (
                 ep.source_type == "youtube"
                 and ep.duration_seconds is not None
-                and ep.duration_seconds < settings.YOUTUBE_MIN_EPISODE_DURATION_SECONDS
+                and ep.duration_seconds <= settings.YOUTUBE_MIN_EPISODE_DURATION_SECONDS
             )
             job = existing_jobs.get(ep.id)
             if job is None:
@@ -182,6 +182,54 @@ class ChannelService:
                     queued_count += 1
 
         return queued_count
+
+    @staticmethod
+    def discover_channel_in_background(channel_id) -> None:
+        """Immediately discover eligible YouTube videos (> YOUTUBE_MIN_EPISODE_DURATION_SECONDS)
+        for a newly followed channel without blocking the follow HTTP response."""
+        import logging
+        from app.db.session import SessionLocal
+        from app.models.discovery import Episode
+        from app.services.monitoring_service import monitoring_service
+
+        logger = logging.getLogger(__name__)
+        if not youtube_service.is_configured():
+            return
+
+        try:
+            with SessionLocal() as db:
+                ch = db.scalar(select(Channel).where(Channel.id == channel_id))
+                if ch is None:
+                    return
+                existing_ids = set(
+                    db.scalars(
+                        select(Episode.external_id).where(
+                            Episode.source_type == "youtube",
+                            Episode.channel_id == ch.id,
+                        )
+                    ).all()
+                )
+                discovery = youtube_service.discover_channel_episodes(
+                    ch.youtube_channel_id,
+                    max_results=30,
+                    existing_video_ids=existing_ids,
+                )
+                ep_count, job_count = monitoring_service.ingest_youtube_videos(
+                    db, ch, discovery.eligible_videos
+                )
+                logger.info(
+                    "Immediate YouTube discovery for %r: new_episodes=%d new_jobs=%d skipped_short=%d",
+                    ch.title,
+                    ep_count,
+                    job_count,
+                    discovery.skipped_short_videos,
+                )
+        except Exception as exc:
+            logger.warning(
+                "Immediate YouTube discovery failed for channel %s: %s",
+                channel_id,
+                exc,
+            )
 
     def unfollow_channel(
         self, db: Session, user: User, youtube_channel_id: str

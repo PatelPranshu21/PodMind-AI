@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Sparkles,
-  Bookmark,
   ThumbsDown,
   ExternalLink,
   RefreshCw,
@@ -18,10 +17,8 @@ import { useAuth } from "../context/AuthContext";
 import {
   dismissRecommendation,
   fetchRecommendations,
-  fetchSavedRecommendations,
   generateRecommendations,
   markRecommendationViewed,
-  saveRecommendation,
 } from "../services/recommendationService";
 import { extractApiErrorMessage } from "../services/api";
 import { getCachedView, invalidateViewCache, setCachedView } from "../services/viewCache";
@@ -31,7 +28,6 @@ export function RecommendationsPage() {
   const { user } = useAuth();
   const userInterests = (user?.interests ?? []).map((i) => i.topic);
 
-  const [tab, setTab] = useState<"for_you" | "saved">("for_you");
   const [selectedInterest, setSelectedInterest] = useState<string>("");
   const [sortBy, setSortBy] = useState<"relevance" | "newest" | "score">("relevance");
   const [items, setItems] = useState<Recommendation[]>([]);
@@ -42,7 +38,7 @@ export function RecommendationsPage() {
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async (force = false) => {
-    const cacheKey = `recs:${tab}:${selectedInterest}:${sortBy}`;
+    const cacheKey = `recs:for_you:${selectedInterest}:${sortBy}`;
     const cached = !force
       ? getCachedView<{ items: Recommendation[]; hasInterests: boolean }>(cacheKey)
       : null;
@@ -56,15 +52,12 @@ export function RecommendationsPage() {
     setLoading(true);
     setError(null);
     try {
-      const data =
-        tab === "saved"
-          ? await fetchSavedRecommendations(1, 20)
-          : await fetchRecommendations({
-              page: 1,
-              pageSize: 20,
-              interest: selectedInterest || undefined,
-              sortBy,
-            });
+      const data = await fetchRecommendations({
+        page: 1,
+        pageSize: 20,
+        interest: selectedInterest || undefined,
+        sortBy,
+      });
       setItems(data.items);
       setHasInterests(data.has_interests);
       setCachedView(cacheKey, { items: data.items, hasInterests: data.has_interests });
@@ -73,7 +66,7 @@ export function RecommendationsPage() {
     } finally {
       setLoading(false);
     }
-  }, [tab, selectedInterest, sortBy]);
+  }, [selectedInterest, sortBy]);
 
   useEffect(() => {
     void load();
@@ -91,20 +84,6 @@ export function RecommendationsPage() {
       setError(extractApiErrorMessage(err, "Failed to refresh recommendations."));
     } finally {
       setRefreshing(false);
-    }
-  };
-
-  const handleSave = async (id: string) => {
-    setBusyId(id);
-    try {
-      const updated = await saveRecommendation(id);
-      if (updated) {
-        setItems((prev) => prev.map((r) => (r.id === id ? updated : r)));
-      }
-    } catch (err) {
-      setError(extractApiErrorMessage(err, "Failed to save recommendation."));
-    } finally {
-      setBusyId(null);
     }
   };
 
@@ -139,44 +118,22 @@ export function RecommendationsPage() {
       <div className="mx-auto max-w-6xl space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setTab("for_you")}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-medium transition ${
-                tab === "for_you"
-                  ? "border-indigo-500 bg-indigo-600/25 text-indigo-200"
-                  : "border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800"
-              }`}
-            >
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-600/20 px-3.5 py-1.5 text-xs font-medium text-indigo-200">
               <Sparkles className="h-3.5 w-3.5" />
-              For You
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab("saved")}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-medium transition ${
-                tab === "saved"
-                  ? "border-indigo-500 bg-indigo-600/25 text-indigo-200"
-                  : "border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800"
-              }`}
-            >
-              <Bookmark className="h-3.5 w-3.5" />
-              Saved
-            </button>
+              Recommended For You
+            </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {tab === "for_you" && (
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as "relevance" | "newest" | "score")}
-                className="rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
-              >
-                <option value="relevance">Most relevant</option>
-                <option value="newest">Newest</option>
-                <option value="score">Highest relevance score</option>
-              </select>
-            )}
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as "relevance" | "newest" | "score")}
+              className="rounded-lg border border-white/[0.07] bg-[#0f1523]/90 px-3 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+            >
+              <option value="relevance">Most relevant</option>
+              <option value="newest">Newest</option>
+              <option value="score">Highest relevance score</option>
+            </select>
             <button
               type="button"
               disabled={refreshing}
@@ -193,7 +150,7 @@ export function RecommendationsPage() {
           </div>
         </div>
 
-        {tab === "for_you" && userInterests.length > 0 && (
+        {userInterests.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -201,7 +158,7 @@ export function RecommendationsPage() {
               className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
                 selectedInterest === ""
                   ? "border-indigo-500 bg-indigo-600/25 text-indigo-200"
-                  : "border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-600"
+                  : "border-white/[0.07] bg-[#0f1523]/90 text-slate-300 hover:border-slate-600"
               }`}
             >
               All interests
@@ -214,7 +171,7 @@ export function RecommendationsPage() {
                 className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
                   selectedInterest === interest
                     ? "border-indigo-500 bg-indigo-600/25 text-indigo-200"
-                    : "border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-600"
+                    : "border-white/[0.07] bg-[#0f1523]/90 text-slate-300 hover:border-slate-600"
                 }`}
               >
                 {interest}
@@ -227,8 +184,8 @@ export function RecommendationsPage() {
           <LoadingState message="Loading personalized recommendations..." />
         ) : error ? (
           <ErrorState message={error} onRetry={() => void load()} />
-        ) : !hasInterests && tab === "for_you" ? (
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-10 text-center">
+        ) : !hasInterests ? (
+          <div className="pm-card/50 p-10 text-center">
             <Tag className="mx-auto h-8 w-8 text-indigo-400" />
             <h3 className="mt-3 text-base font-semibold text-white">No interests selected yet</h3>
             <p className="mt-1 text-sm text-slate-400">
@@ -242,15 +199,13 @@ export function RecommendationsPage() {
             </Link>
           </div>
         ) : items.length === 0 ? (
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-10 text-center">
+          <div className="pm-card/50 p-10 text-center">
             <Sparkles className="mx-auto h-8 w-8 text-slate-500" />
             <h3 className="mt-3 text-base font-semibold text-white">
-              {tab === "saved" ? "No saved recommendations yet" : "No matching recommendations yet"}
+              No matching recommendations yet
             </h3>
             <p className="mt-1 text-sm text-slate-400">
-              {tab === "saved"
-                ? "Save episodes from your For You feed to revisit them here."
-                : "Process episodes with Phase 4 analysis, then click Refresh Recommendations."}
+              Follow podcast feeds or channels with transcripts, then click Refresh Recommendations.
             </p>
           </div>
         ) : (
@@ -258,7 +213,7 @@ export function RecommendationsPage() {
             {items.map((rec) => (
               <div
                 key={rec.id}
-                className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5"
+                className="pm-card p-5"
               >
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
                   {rec.thumbnail_url ? (
@@ -335,15 +290,6 @@ export function RecommendationsPage() {
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
                         View Episode
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId === rec.id || rec.status === "saved"}
-                        onClick={() => void handleSave(rec.id)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-50"
-                      >
-                        <Bookmark className="h-3.5 w-3.5" />
-                        {rec.status === "saved" ? "Saved" : "Save"}
                       </button>
                       <button
                         type="button"

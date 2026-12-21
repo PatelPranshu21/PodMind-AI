@@ -1,4 +1,5 @@
 from app.models.channel import Channel, UserChannel
+from app.models.clip_watch import UserClipWatch
 from app.models.chat import PodcastChatCitation, PodcastChatMessage, PodcastConversation
 from app.models.cross_podcast import (
     CrossPodcastCitation,
@@ -27,6 +28,7 @@ __all__ = [
     "UserInterest",
     "Channel",
     "UserChannel",
+    "UserClipWatch",
     "PodcastFeed",
     "UserPodcastFeed",
     "Episode",

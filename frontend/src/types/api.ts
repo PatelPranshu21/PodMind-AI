@@ -144,6 +144,10 @@ export interface MonitoringStatus {
   automation_paused?: boolean;
   auto_process_on_discovery?: boolean;
   ai_analysis_enabled?: boolean;
+  ai_analysis_status?: "enabled" | "not_enabled" | string;
+  ai_analysis_error?: string | null;
+  monitoring_status?: "enabled" | "not_enabled" | string;
+  monitoring_error?: string | null;
   youtube_api_configured: boolean;
   last_checked_at: string | null;
   next_scheduled_check_at?: string | null;

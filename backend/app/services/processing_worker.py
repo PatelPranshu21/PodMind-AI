@@ -21,6 +21,7 @@ from app.models.intelligence import (
 from app.services.llm_service import (
     LLMNotConfiguredError,
     LLMOutputValidationError,
+    LLMProviderError,
     llm_analysis_service,
 )
 from app.services.transcript_parser import ParsedTranscript
@@ -312,7 +313,7 @@ class SequentialProcessingWorker:
                     if (
                         episode.source_type == "youtube"
                         and episode.duration_seconds is not None
-                        and episode.duration_seconds < settings.YOUTUBE_MIN_EPISODE_DURATION_SECONDS
+                        and episode.duration_seconds <= settings.YOUTUBE_MIN_EPISODE_DURATION_SECONDS
                     ):
                         job.status = "excluded_short"
                         job.error_message = (
@@ -363,6 +364,13 @@ class SequentialProcessingWorker:
                         )
 
                     # Step 2: Analyze transcript with provider-independent LLM service
+                    # Prevent duplicate LLM calls if valid analysis already exists
+                    if episode.analysis is not None:
+                        job.status = "completed"
+                        job.error_message = None
+                        db.commit()
+                        return "completed"
+
                     if not settings.AI_ANALYSIS_ENABLED:
                         job.status = "analysis_pending"
                         job.error_message = (
@@ -389,10 +397,14 @@ class SequentialProcessingWorker:
                         job.error_message = str(exc)
                         db.commit()
                         return job.status
+                    except LLMProviderError as exc:
+                        job.retry_count += 1
+                        job.status = "failed"
+                        job.error_message = str(exc)
+                        db.commit()
+                        return job.status
                     except Exception as exc:
                         job.retry_count += 1
-                        if job.retry_count < settings.PROCESSING_MAX_RETRIES:
-                            time.sleep(min(2 ** job.retry_count, 8))
                         job.status = "failed"
                         job.error_message = f"Processing failed: {exc}"
                         db.commit()
@@ -435,6 +447,21 @@ class SequentialProcessingWorker:
                     job.status = "completed"
                     job.error_message = None
                     db.commit()
+
+                    # Step 4: Refresh personalized recommendations & invalidate clip caches
+                    from app.services.recommendation_service import recommendation_service
+                    from app.services.tfidf_service import tfidf_similarity_service
+
+                    tfidf_similarity_service.invalidate_cache()
+                    recommendation_service.invalidate_clips_cache()
+                    try:
+                        recommendation_service.refresh_for_episode_followers(db, episode)
+                    except Exception as rec_exc:
+                        logger.warning(
+                            "Post-analysis recommendation refresh skipped for episode %s: %s",
+                            episode.id,
+                            rec_exc,
+                        )
                     return "completed"
             finally:
                 with self._state_lock:

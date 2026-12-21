@@ -89,3 +89,19 @@ export async function markRecommendationViewed(id: string): Promise<Recommendati
   );
   return response.data.data;
 }
+
+export async function recordClipWatchProgress(payload: {
+  episode_id: string;
+  start_seconds: number;
+  end_seconds: number;
+  played_seconds: number;
+}): Promise<{ is_watched: boolean; progress_ratio: number } | null> {
+  try {
+    const response = await apiClient.post<
+      APIResponse<{ is_watched: boolean; progress_ratio: number }>
+    >("/api/v1/recommendations/clips/progress", payload);
+    return response.data.data ?? null;
+  } catch {
+    return null;
+  }
+}

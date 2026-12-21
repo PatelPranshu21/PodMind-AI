@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { AUTH_EXPIRED_EVENT, AUTH_TOKEN_KEY } from "../services/api";
+import { invalidateViewCache } from "../services/viewCache";
 import {
   fetchCurrentUser,
   loginUser,
@@ -41,9 +42,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const current = await fetchCurrentUser();
       setUser(current);
-    } catch {
-      localStorage.removeItem(AUTH_TOKEN_KEY);
-      setUser(null);
+    } catch (err) {
+      // Only clear session on genuine 401 (after single-flight refresh also failed),
+      // not on transient network or 5xx errors.
+      const status =
+        typeof err === "object" && err !== null && "response" in err
+          ? (err as { response?: { status?: number } }).response?.status
+          : undefined;
+      if (status === 401) {
+        localStorage.removeItem(AUTH_TOKEN_KEY);
+        invalidateViewCache();
+        setUser(null);
+      }
     } finally {
       setLoading(false);
     }
@@ -56,6 +66,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const handleExpired = () => {
       localStorage.removeItem(AUTH_TOKEN_KEY);
+      invalidateViewCache();
       setUser(null);
     };
     window.addEventListener(AUTH_EXPIRED_EVENT, handleExpired);
@@ -82,6 +93,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(() => {
     void logoutUser();
     localStorage.removeItem(AUTH_TOKEN_KEY);
+    invalidateViewCache();
     setUser(null);
   }, []);
 

@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     COOKIE_SAMESITE: str = "lax"
 
     YOUTUBE_API_KEY: str = ""
-    YOUTUBE_MIN_EPISODE_DURATION_SECONDS: int = 600
+    YOUTUBE_MIN_EPISODE_DURATION_SECONDS: int = 1800
 
     MONITORING_ENABLED: bool = False
     MONITORING_INTERVAL_HOURS: int = 5
@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     LLM_MODEL: str = "gpt-4o-mini"
     LLM_CHAT_MODEL: str = ""
     LLM_CHAT_MAX_TOKENS: int = 1200
+    LLM_ANALYSIS_MAX_TOKENS: int = 1536
     LLM_CHAT_TEMPERATURE: float = 0.2
     LLM_TIMEOUT_SECONDS: int = 60
     LLM_MAX_RETRIES: int = 2

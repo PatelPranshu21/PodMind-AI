@@ -43,6 +43,14 @@ class MonitoringService:
     def last_checked_at(self) -> datetime | None:
         return self._last_checked_at
 
+    @staticmethod
+    def _eligible_youtube_clause():
+        min_dur = get_settings().YOUTUBE_MIN_EPISODE_DURATION_SECONDS
+        return or_(
+            Episode.source_type != "youtube",
+            Episode.duration_seconds > min_dur,
+        )
+
     def _upsert_episode_and_job(
         self,
         db: Session,
@@ -63,6 +71,11 @@ class MonitoringService:
 
         Returns (created_episode, created_job).
         """
+        if source_type == "youtube":
+            min_dur = get_settings().YOUTUBE_MIN_EPISODE_DURATION_SECONDS
+            if duration_seconds is None or duration_seconds <= min_dur:
+                return False, False
+
         existing = db.scalar(
             select(Episode).where(
                 Episode.source_type == source_type,
@@ -496,7 +509,8 @@ class MonitoringService:
             return EpisodesData(items=[], total=0, page=page, page_size=page_size)
 
         where_clause = or_(*conditions)
-        count_stmt = select(func.count(Episode.id)).where(where_clause)
+        elig_clause = self._eligible_youtube_clause()
+        count_stmt = select(func.count(Episode.id)).where(where_clause, elig_clause)
         list_stmt = (
             select(Episode)
             .options(
@@ -504,7 +518,7 @@ class MonitoringService:
                 joinedload(Episode.feed),
                 joinedload(Episode.processing_job),
             )
-            .where(where_clause)
+            .where(where_clause, elig_clause)
         )
         if source_type in {"youtube", "rss"}:
             count_stmt = count_stmt.where(Episode.source_type == source_type)
@@ -662,7 +676,7 @@ class MonitoringService:
                         )
                         discovery = youtube_service.discover_channel_episodes(
                             channel.youtube_channel_id,
-                            max_results=10,
+                            max_results=30,
                             existing_video_ids=existing_ids,
                         )
                         ep_count, job_count = self.ingest_youtube_videos(

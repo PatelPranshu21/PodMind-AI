@@ -138,7 +138,7 @@ export function EpisodesPage() {
                 className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
                   sourceFilter === filter
                     ? "border-indigo-500 bg-indigo-600/25 text-indigo-200"
-                    : "border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800"
+                    : "border-white/[0.07] bg-[#0f1523]/90 text-slate-300 hover:bg-slate-800"
                 }`}
               >
                 {filter === "" ? "All Sources" : filter === "youtube" ? "YouTube" : "RSS"}
@@ -149,7 +149,7 @@ export function EpisodesPage() {
           <button
             type="button"
             onClick={() => void load()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.07] bg-[#0f1523]/90 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             Refresh
@@ -161,7 +161,7 @@ export function EpisodesPage() {
         ) : error ? (
           <ErrorState message={error} onRetry={() => void load()} />
         ) : episodes.length === 0 ? (
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-10 text-center">
+          <div className="pm-card/50 p-10 text-center">
             <Headphones className="mx-auto h-8 w-8 text-slate-500" />
             <h3 className="mt-3 text-base font-semibold text-white">No episodes discovered yet</h3>
             <p className="mt-1 text-sm text-slate-400">
@@ -176,7 +176,7 @@ export function EpisodesPage() {
               return (
               <div
                 key={ep.id}
-                className="flex flex-col justify-between gap-4 overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/60 p-5 sm:flex-row sm:items-start"
+                className="flex flex-col justify-between gap-4 overflow-hidden pm-card p-5 sm:flex-row sm:items-start"
               >
                 <div className="flex min-w-0 flex-1 items-start gap-4">
                   {ep.thumbnail_url ? (

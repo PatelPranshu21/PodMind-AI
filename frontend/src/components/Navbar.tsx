@@ -1,5 +1,5 @@
 import { Link, useNavigate } from "react-router-dom";
-import { Menu, LogIn, UserPlus, LogOut, User as UserIcon } from "lucide-react";
+import { Menu, LogIn, UserPlus, LogOut } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 
 interface NavbarProps {
@@ -17,50 +17,38 @@ export function Navbar({ title, onMenuClick }: NavbarProps) {
   };
 
   return (
-    <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-slate-800 bg-slate-950/90 px-4 backdrop-blur sm:px-6">
-      <div className="flex items-center gap-3">
+    <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between border-b border-white/[0.07] bg-[#050814]/75 px-4 backdrop-blur-xl sm:px-6 lg:px-8">
+      <div className="flex min-w-0 items-center gap-3">
         <button
           type="button"
           onClick={onMenuClick}
-          className="rounded-lg p-2 text-slate-300 hover:bg-slate-800 hover:text-white lg:hidden"
+          className="rounded-xl p-2 text-slate-400 hover:bg-white/[0.07] hover:text-white lg:hidden"
           aria-label="Open menu"
         >
           <Menu className="h-5 w-5" />
         </button>
-        <h1 className="text-lg font-semibold text-white">{title}</h1>
+        <h1 className="truncate text-base font-semibold tracking-tight text-white sm:text-lg">
+          {title}
+        </h1>
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2.5">
         {isAuthenticated && user ? (
-          <>
-            <div className="hidden items-center gap-2 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs text-slate-300 sm:flex">
-              <UserIcon className="h-3.5 w-3.5 text-indigo-400" />
-              <span className="max-w-[160px] truncate font-medium text-white">
-                {user.full_name || user.email}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              Logout
-            </button>
-          </>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-violet-400/40 hover:bg-violet-500/10 hover:text-white"
+          >
+            <LogOut className="h-3.5 w-3.5 text-violet-300" />
+            <span>Sign out</span>
+          </button>
         ) : (
           <>
-            <Link
-              to="/login"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
-            >
+            <Link to="/login" className="pm-btn-secondary py-1.5 text-xs">
               <LogIn className="h-3.5 w-3.5" />
               Sign in
             </Link>
-            <Link
-              to="/register"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500"
-            >
+            <Link to="/register" className="pm-btn-primary py-1.5 text-xs">
               <UserPlus className="h-3.5 w-3.5" />
               Register
             </Link>

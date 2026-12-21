@@ -33,7 +33,7 @@ export function ChannelCard({
   const formattedSubs = formatSubscribers(subscriberCount);
 
   return (
-    <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-5 transition hover:border-slate-700">
+    <div className="flex flex-col justify-between gap-4 pm-card p-5 transition hover:border-slate-700">
       <div className="flex items-start gap-4">
         {thumbnailUrl ? (
           <img

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.security import get_current_user
@@ -43,10 +43,12 @@ def search_channels(
 )
 def follow_channel(
     channel_id: str,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> APIResponse[FollowedChannelRead]:
     followed = channel_service.follow_channel(db, current_user, channel_id)
+    background_tasks.add_task(channel_service.discover_channel_in_background, followed.id)
     return APIResponse(
         message="Channel followed successfully.",
         data=followed,

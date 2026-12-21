@@ -105,7 +105,7 @@ export function ChannelsPage() {
   return (
     <DashboardLayout title="Discover YouTube Channels">
       <div className="mx-auto max-w-6xl space-y-6">
-        <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
+        <section className="pm-card p-6">
           <h2 className="text-lg font-semibold text-white">Search YouTube Podcast Channels</h2>
           <p className="mt-1 text-sm text-slate-400">
             Search live YouTube channels via the YouTube Data API v3 and follow the ones you
@@ -120,7 +120,7 @@ export function ChannelsPage() {
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search by channel name (e.g., Lex Fridman, Huberman Lab, Y Combinator)..."
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2.5 pl-10 pr-4 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                className="w-full rounded-lg border border-slate-700 bg-[#050814] py-2.5 pl-10 pr-4 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
               />
             </div>
             <button
@@ -146,7 +146,7 @@ export function ChannelsPage() {
             onRetry={() => void runSearch(activeQuery)}
           />
         ) : hasSearched && results.length === 0 ? (
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/40 p-10 text-center">
+          <div className="pm-card/40 p-10 text-center">
             <Radio className="mx-auto h-8 w-8 text-slate-500" />
             <h3 className="mt-3 text-base font-semibold text-white">No channels found</h3>
             <p className="mt-1 text-sm text-slate-400">

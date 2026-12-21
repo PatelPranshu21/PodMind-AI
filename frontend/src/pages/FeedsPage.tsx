@@ -77,7 +77,7 @@ export function FeedsPage() {
   return (
     <DashboardLayout title="Podcast RSS Feeds">
       <div className="mx-auto max-w-5xl space-y-6">
-        <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
+        <section className="pm-card p-6">
           <h2 className="text-lg font-semibold text-white">Add Podcast RSS Feed</h2>
           <p className="mt-1 text-sm text-slate-400">
             Enter a public HTTP/HTTPS podcast RSS or Atom feed URL to monitor new episodes.
@@ -90,7 +90,7 @@ export function FeedsPage() {
               value={feedUrl}
               onChange={(e) => setFeedUrl(e.target.value)}
               placeholder="https://example.com/podcast/feed.xml"
-              className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+              className="flex-1 rounded-lg border border-slate-700 bg-[#050814] px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
             />
             <button
               type="submit"
@@ -110,7 +110,7 @@ export function FeedsPage() {
         ) : error ? (
           <ErrorState message={error} onRetry={() => void load()} />
         ) : feeds.length === 0 ? (
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-10 text-center">
+          <div className="pm-card/50 p-10 text-center">
             <Rss className="mx-auto h-8 w-8 text-slate-500" />
             <h3 className="mt-3 text-base font-semibold text-white">No RSS feeds followed yet</h3>
             <p className="mt-1 text-sm text-slate-400">
@@ -122,7 +122,7 @@ export function FeedsPage() {
             {feeds.map((feed) => (
               <div
                 key={feed.id}
-                className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-5"
+                className="flex flex-col justify-between gap-4 pm-card p-5"
               >
                 <div className="flex items-start gap-3">
                   {feed.image_url ? (

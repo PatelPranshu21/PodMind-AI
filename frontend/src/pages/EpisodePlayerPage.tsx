@@ -13,6 +13,7 @@ import { DashboardLayout } from "../layouts/DashboardLayout";
 import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
 import { fetchEpisodeById } from "../services/discoveryService";
+import { recordClipWatchProgress } from "../services/recommendationService";
 import { extractApiErrorMessage } from "../services/api";
 import type { Episode } from "../types/api";
 
@@ -65,8 +66,8 @@ function buildYouTubeTimestampUrl(url: string, startSec: number): string {
 export function EpisodePlayerPage() {
   const { episodeId } = useParams<{ episodeId: string }>();
   const [searchParams] = useSearchParams();
-  const rawT = Number(searchParams.get("t") ?? "0");
-  const startSeconds = Number.isFinite(rawT) && rawT > 0 ? Math.floor(rawT) : 0;
+  const rawStart = Number(searchParams.get("start") ?? searchParams.get("t") ?? "0");
+  const startSeconds = Number.isFinite(rawStart) && rawStart > 0 ? Math.floor(rawStart) : 0;
   const rawEnd = Number(searchParams.get("end") ?? "0");
   const endSeconds =
     Number.isFinite(rawEnd) && rawEnd > startSeconds ? Math.floor(rawEnd) : null;
@@ -80,11 +81,56 @@ export function EpisodePlayerPage() {
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const clipEndedRef = useRef(false);
+  const lastReportedMilestoneRef = useRef(0);
+  const lastAudioTimeRef = useRef<number | null>(null);
+  const accumulatedPlayedRef = useRef(0);
 
   useEffect(() => {
     setSeeked(false);
     setClipEnded(false);
     clipEndedRef.current = false;
+    lastReportedMilestoneRef.current = 0;
+    lastAudioTimeRef.current = null;
+    accumulatedPlayedRef.current = 0;
+  }, [episodeId, startSeconds, endSeconds]);
+
+  const maybeReportClipProgress = (playedSeconds: number) => {
+    if (!episodeId || endSeconds === null) return;
+    const duration = endSeconds - startSeconds;
+    if (duration <= 0) return;
+    const ratio = Math.min(1, Math.max(0, playedSeconds / duration));
+    // Report only at meaningful milestones (25%, 50%, 80%, 100%) to avoid excessive API calls
+    const milestone =
+      ratio >= 0.99 ? 100 : ratio >= 0.8 ? 80 : ratio >= 0.5 ? 50 : ratio >= 0.25 ? 25 : 0;
+    if (milestone > lastReportedMilestoneRef.current) {
+      lastReportedMilestoneRef.current = milestone;
+      void recordClipWatchProgress({
+        episode_id: episodeId,
+        start_seconds: startSeconds,
+        end_seconds: endSeconds,
+        played_seconds: Math.min(duration, playedSeconds),
+      });
+    }
+  };
+
+  // Listen for YouTube iframe postMessage progress events (enablejsapi=1)
+  useEffect(() => {
+    if (!episodeId || endSeconds === null) return;
+    const handleMessage = (event: MessageEvent) => {
+      if (typeof event.origin !== "string" || !event.origin.includes("youtube.com")) return;
+      try {
+        const data = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+        const currentTime = data?.info?.currentTime;
+        if (typeof currentTime === "number" && currentTime >= startSeconds) {
+          const played = Math.min(endSeconds - startSeconds, currentTime - startSeconds);
+          maybeReportClipProgress(played);
+        }
+      } catch {
+        // Ignore non-JSON YouTube postMessages
+      }
+    };
+    window.addEventListener("message", handleMessage);
+    return () => window.removeEventListener("message", handleMessage);
   }, [episodeId, startSeconds, endSeconds]);
 
   useEffect(() => {
@@ -129,8 +175,22 @@ export function EpisodePlayerPage() {
 
   const handleAudioTimeUpdate = () => {
     const audio = audioRef.current;
-    if (!audio || endSeconds === null || clipEndedRef.current) return;
-    if (audio.currentTime >= endSeconds) {
+    if (!audio || endSeconds === null) return;
+    const nowTime = audio.currentTime;
+    // Accumulate actual played time inside clip bounds (ignores jumps/seeks > 2s)
+    if (!audio.paused && nowTime >= startSeconds && nowTime <= endSeconds + 1) {
+      if (lastAudioTimeRef.current !== null) {
+        const delta = nowTime - lastAudioTimeRef.current;
+        if (delta > 0 && delta <= 2.5) {
+          accumulatedPlayedRef.current += delta;
+          maybeReportClipProgress(accumulatedPlayedRef.current);
+        }
+      }
+      lastAudioTimeRef.current = nowTime;
+    } else {
+      lastAudioTimeRef.current = nowTime;
+    }
+    if (!clipEndedRef.current && nowTime >= endSeconds) {
       clipEndedRef.current = true;
       setClipEnded(true);
       audio.pause();
@@ -180,7 +240,7 @@ export function EpisodePlayerPage() {
         ) : error || !episode ? (
           <ErrorState message={error ?? "Episode not found."} />
         ) : (
-          <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
+          <section className="pm-card p-6">
             <div className="flex items-start gap-3">
               <div className="rounded-xl bg-indigo-500/15 p-2.5 text-indigo-400">
                 <Headphones className="h-5 w-5" />
@@ -214,7 +274,7 @@ export function EpisodePlayerPage() {
                   </div>
                 </div>
               ) : ytEmbedUrl && episode.media_url ? (
-                <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+                <div className="space-y-3 rounded-xl border border-slate-800 bg-[#060a18]/80 backdrop-blur-sm p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs font-medium text-slate-300">
                       YouTube Bounded Clip Player ({formatTimestamp(startSeconds)}
@@ -252,7 +312,7 @@ export function EpisodePlayerPage() {
                   </div>
                 </div>
               ) : (
-                <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-5">
+                <div className="space-y-3 rounded-xl border border-slate-800 bg-[#060a18]/80 backdrop-blur-sm p-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs font-medium text-slate-300">
                       {clipEnded && endSeconds !== null

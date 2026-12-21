@@ -16,6 +16,7 @@ from app.schemas.discovery import (
     MonitoringStatusData,
     YouTubeDurationBackfillSummaryData,
 )
+from app.services.llm_service import llm_analysis_service
 from app.services.monitoring_service import monitoring_service
 from app.services.processing_worker import processing_worker
 from app.services.youtube_service import youtube_service
@@ -93,15 +94,24 @@ def get_monitoring_status(
                 select(Episode.title).where(Episode.id == active_ep_id, where_clause)
             )
 
+    ai_runtime = llm_analysis_service.get_runtime_status()
+    monitoring_runtime = monitoring_scheduler.get_runtime_status()
+
     return APIResponse(
         message="Monitoring status retrieved.",
         data=MonitoringStatusData(
-            monitoring_enabled=settings.MONITORING_ENABLED,
+            monitoring_enabled=bool(monitoring_runtime["enabled"]),
             monitoring_interval_hours=settings.MONITORING_INTERVAL_HOURS,
             scheduler_running=monitoring_scheduler.is_running,
             automation_paused=monitoring_scheduler.is_paused,
             auto_process_on_discovery=settings.AUTO_PROCESS_ON_DISCOVERY,
-            ai_analysis_enabled=settings.AI_ANALYSIS_ENABLED,
+            ai_analysis_enabled=bool(ai_runtime["enabled"]),
+            ai_analysis_status=str(ai_runtime["status"]),
+            ai_analysis_error=ai_runtime["error"],
+            monitoring_status=str(monitoring_runtime["status"]),
+            monitoring_error=(
+                str(monitoring_runtime["error"]) if monitoring_runtime["error"] else None
+            ),
             youtube_api_configured=youtube_service.is_configured(),
             last_checked_at=monitoring_service.last_checked_at,
             next_scheduled_check_at=monitoring_scheduler.next_run_time,

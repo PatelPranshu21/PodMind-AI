@@ -12,10 +12,32 @@ class MonitoringScheduler:
     def __init__(self) -> None:
         self._scheduler: BackgroundScheduler | None = None
         self._paused: bool = False
+        self._last_error: str | None = None
 
     @property
     def is_running(self) -> bool:
         return bool(self._scheduler and self._scheduler.running)
+
+    @property
+    def last_error(self) -> str | None:
+        return self._last_error
+
+    def get_runtime_status(self) -> dict[str, object]:
+        has_job = bool(
+            self.is_running
+            and self._scheduler is not None
+            and self._scheduler.get_job("podmind_episode_monitoring") is not None
+        )
+        enabled = bool(has_job and not self._paused)
+        if enabled:
+            return {"enabled": True, "status": "enabled", "error": None}
+        if self._last_error:
+            return {"enabled": False, "status": "not_enabled", "error": self._last_error}
+        return {
+            "enabled": False,
+            "status": "not_enabled",
+            "error": "Automatic monitoring scheduler is not running.",
+        }
 
     @property
     def is_paused(self) -> bool:
@@ -78,9 +100,15 @@ class MonitoringScheduler:
                 max_instances=1,
                 coalesce=True,
             )
-        scheduler.start()
-        self._scheduler = scheduler
-        return True
+        try:
+            scheduler.start()
+            self._scheduler = scheduler
+            self._last_error = None
+            return True
+        except Exception as exc:
+            self._last_error = f"Monitoring scheduler failed to start: {exc}"
+            self._scheduler = None
+            return False
 
     def shutdown(self) -> None:
         self._paused = False

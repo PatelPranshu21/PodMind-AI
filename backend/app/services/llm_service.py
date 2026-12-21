@@ -1,6 +1,8 @@
 from abc import ABC, abstractmethod
+from datetime import datetime, timezone
 import json
 import logging
+import threading
 import time
 from typing import Any
 
@@ -22,9 +24,49 @@ class LLMOutputValidationError(Exception):
 
 
 class LLMProviderError(Exception):
-    def __init__(self, message: str, status_code: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        status_code: int | None = None,
+        error_code: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.error_code = error_code
+
+
+def _extract_provider_error(response: httpx.Response) -> tuple[str, str | None]:
+    """Extract a sanitized error message and optional error code without exposing secrets."""
+    try:
+        body = response.json()
+        if isinstance(body, dict):
+            err_obj = body.get("error")
+            if isinstance(err_obj, dict):
+                msg = str(err_obj.get("message") or "").strip()
+                code = err_obj.get("code") or err_obj.get("type")
+                code_str = str(code).strip() if code is not None else None
+                if msg:
+                    return msg[:300], code_str
+            if isinstance(body.get("message"), str) and body["message"].strip():
+                return body["message"].strip()[:300], None
+    except Exception:
+        pass
+    raw_text = (response.text or "").strip()
+    if raw_text:
+        return raw_text[:200], None
+    return f"HTTP {response.status_code}", None
+
+
+def _parse_retry_after(response: httpx.Response, default_seconds: float, max_seconds: float = 15.0) -> float:
+    raw = response.headers.get("Retry-After")
+    if raw:
+        try:
+            val = float(raw.strip())
+            if val > 0:
+                return min(val, max_seconds)
+        except ValueError:
+            pass
+    return min(default_seconds, max_seconds)
 
 
 class LLMHighlightOutput(BaseModel):
@@ -69,6 +111,78 @@ class GroundedAnalysisResult(BaseModel):
     highlights: list[GroundedHighlight]
 
 
+class LLMHealthState:
+    """Thread-safe runtime health tracker for the configured LLM provider.
+
+    Avoids making live API requests on login or dashboard loads while still
+    reflecting real provider errors and automatic recovery.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.last_error: str | None = None
+        self.last_error_code: str | None = None
+        self.last_error_status_code: int | None = None
+        self.last_error_at: datetime | None = None
+        self.last_success_at: datetime | None = None
+        self.consecutive_failures: int = 0
+
+    def record_success(self) -> None:
+        with self._lock:
+            self.last_error = None
+            self.last_error_code = None
+            self.last_error_status_code = None
+            self.last_success_at = datetime.now(timezone.utc)
+            self.consecutive_failures = 0
+
+    def record_failure(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        error_code: str | None = None,
+    ) -> None:
+        with self._lock:
+            self.last_error = message[:300]
+            self.last_error_code = error_code
+            self.last_error_status_code = status_code
+            self.last_error_at = datetime.now(timezone.utc)
+            self.consecutive_failures += 1
+
+    def reset(self) -> None:
+        with self._lock:
+            self.last_error = None
+            self.last_error_code = None
+            self.last_error_status_code = None
+            self.last_error_at = None
+            self.last_success_at = None
+            self.consecutive_failures = 0
+
+    def has_persistent_failure(self) -> bool:
+        with self._lock:
+            if self.consecutive_failures == 0:
+                return False
+            # Auth / billing / permission errors are immediately persistent
+            if self.last_error_status_code in (401, 402, 403):
+                return True
+            # Transient errors (429, 5xx, timeout) mark unavailable after 2 consecutive failures
+            return self.consecutive_failures >= 2
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "last_error": self.last_error,
+                "last_error_code": self.last_error_code,
+                "last_error_status_code": self.last_error_status_code,
+                "last_error_at": self.last_error_at,
+                "last_success_at": self.last_success_at,
+                "consecutive_failures": self.consecutive_failures,
+            }
+
+
+llm_health_state = LLMHealthState()
+
+
 class LLMProvider(ABC):
     @abstractmethod
     def complete_json(self, system_prompt: str, user_prompt: str) -> str:
@@ -88,11 +202,15 @@ class LLMProvider(ABC):
 
 class OpenAICompatibleProvider(LLMProvider):
     def complete_json(self, system_prompt: str, user_prompt: str) -> str:
+        settings = get_settings()
         return self.complete_chat_json(
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
-            ]
+            ],
+            model=settings.LLM_MODEL,
+            max_tokens=settings.LLM_ANALYSIS_MAX_TOKENS,
+            temperature=0.0,
         )
 
     def complete_chat_json(
@@ -133,6 +251,7 @@ class OpenAICompatibleProvider(LLMProvider):
                 with httpx.Client(timeout=float(settings.LLM_TIMEOUT_SECONDS)) as client:
                     response = client.post(url, headers=headers, json=payload)
                 if response.status_code == 200:
+                    llm_health_state.record_success()
                     data = response.json()
                     choices = data.get("choices") or []
                     if not choices:
@@ -140,17 +259,44 @@ class OpenAICompatibleProvider(LLMProvider):
                     content = choices[0].get("message", {}).get("content")
                     return str(content) if content is not None else ""
                 status_code = response.status_code
+                err_detail, err_code = _extract_provider_error(response)
                 logger.warning(
-                    "LLM provider returned HTTP %s for model=%s",
+                    "LLM provider returned HTTP %s (code=%s) for model=%s: %s",
                     status_code,
+                    err_code or "none",
                     payload["model"],
+                    err_detail,
                 )
                 err = LLMProviderError(
-                    f"LLM API returned HTTP {status_code}",
+                    f"LLM API returned HTTP {status_code}: {err_detail}",
                     status_code=status_code,
+                    error_code=err_code,
                 )
-                # Do not retry 4xx errors (including 429 rate limits, 401 auth, 402 credits)
+                # Rate limit (429): bounded backoff and retry up to LLM_MAX_RETRIES
+                if status_code == 429:
+                    last_err = err
+                    if attempt < settings.LLM_MAX_RETRIES:
+                        wait_s = _parse_retry_after(response, default_seconds=float(2 ** (attempt + 1)))
+                        time.sleep(wait_s)
+                        continue
+                    llm_health_state.record_failure(err_detail, status_code=status_code, error_code=err_code)
+                    raise err
+                # Payload too large (413): fail fast, do not retry identical oversized request
+                if status_code == 413:
+                    sanitized_413 = (
+                        f"LLM request exceeded provider token limit (HTTP 413): {err_detail}"
+                    )
+                    llm_health_state.record_failure(
+                        sanitized_413, status_code=413, error_code=err_code
+                    )
+                    raise LLMProviderError(
+                        sanitized_413,
+                        status_code=413,
+                        error_code=err_code,
+                    )
+                # Other 4xx errors (400, 401, 402, 403, 404): fail fast, do not retry
                 if 400 <= status_code < 500:
+                    llm_health_state.record_failure(err_detail, status_code=status_code, error_code=err_code)
                     raise err
                 last_err = err
             except LLMProviderError:
@@ -162,10 +308,19 @@ class OpenAICompatibleProvider(LLMProvider):
                 logger.warning("LLM provider request error (%s) for model=%s", type(exc).__name__, payload["model"])
                 last_err = exc
             if attempt < settings.LLM_MAX_RETRIES:
-                time.sleep(2**attempt)
+                time.sleep(min(2**attempt, 8))
 
-        if isinstance(last_err, (TimeoutError, LLMProviderError)):
+        if isinstance(last_err, LLMProviderError):
+            llm_health_state.record_failure(
+                str(last_err),
+                status_code=last_err.status_code,
+                error_code=last_err.error_code,
+            )
             raise last_err
+        if isinstance(last_err, TimeoutError):
+            llm_health_state.record_failure("LLM request timed out")
+            raise last_err
+        llm_health_state.record_failure(f"LLM request failed after retries: {last_err}")
         raise LLMProviderError(f"LLM request failed after retries: {last_err}")
 
 
@@ -186,25 +341,194 @@ class LLMAnalysisService:
 
     @staticmethod
     def is_configured() -> bool:
-        return bool(get_settings().LLM_API_KEY.strip())
+        settings = get_settings()
+        return bool(
+            settings.LLM_API_KEY.strip()
+            and settings.LLM_BASE_URL.strip()
+            and settings.LLM_MODEL.strip()
+        )
+
+    @classmethod
+    def get_runtime_status(cls) -> dict[str, Any]:
+        """Compute live AI Analysis service status from config + recorded provider health."""
+        settings = get_settings()
+        if not settings.AI_ANALYSIS_ENABLED:
+            return {
+                "enabled": False,
+                "status": "not_enabled",
+                "error": "AI analysis is disabled in server configuration.",
+            }
+        if not cls.is_configured():
+            return {
+                "enabled": False,
+                "status": "not_enabled",
+                "error": "Groq API key, base URL, or model is missing in server configuration.",
+            }
+        if llm_health_state.has_persistent_failure():
+            snap = llm_health_state.snapshot()
+            return {
+                "enabled": False,
+                "status": "not_enabled",
+                "error": snap["last_error"] or "Groq provider encountered repeated errors.",
+            }
+        return {
+            "enabled": True,
+            "status": "enabled",
+            "error": None,
+        }
+
+    # Conservative total request budget (system + user + max_output_tokens) safely below Groq 8,000 TPM
+    MAX_TOTAL_REQUEST_TOKENS = 6_200
+    MESSAGE_FRAMING_OVERHEAD_TOKENS = 80
 
     @staticmethod
-    def _build_user_prompt(episode_title: str, transcript: EpisodeTranscript) -> str:
-        lines = [f"Episode Title: {episode_title}", "", "Transcript Segments:"]
-        for seg in transcript.segments[:400]:
-            ts = ""
-            if seg.start_seconds is not None and seg.end_seconds is not None:
-                ts = f" [{seg.start_seconds:.1f}s - {seg.end_seconds:.1f}s]"
-            lines.append(f"[{seg.segment_index}]{ts} {seg.text}")
-        return "\n".join(lines)
+    def estimate_tokens(text: str) -> int:
+        """Conservative token estimate (~3 chars/token) safe for timestamped transcripts."""
+        if not text:
+            return 0
+        return max(1, (len(text) + 2) // 3)
+
+    @classmethod
+    def get_user_prompt_token_budget(cls, max_output_tokens: int | None = None) -> int:
+        settings = get_settings()
+        out_tokens = (
+            settings.LLM_ANALYSIS_MAX_TOKENS if max_output_tokens is None else max_output_tokens
+        )
+        system_tokens = cls.estimate_tokens(SYSTEM_PROMPT) + cls.MESSAGE_FRAMING_OVERHEAD_TOKENS
+        return max(1_000, cls.MAX_TOTAL_REQUEST_TOKENS - system_tokens - out_tokens)
 
     @staticmethod
+    def _format_segment_line(seg: Any) -> str:
+        ts = ""
+        if seg.start_seconds is not None and seg.end_seconds is not None:
+            ts = f" [{seg.start_seconds:.1f}s-{seg.end_seconds:.1f}s]"
+        return f"[{seg.segment_index}]{ts} {seg.text}"
+
+    @classmethod
+    def _select_bounded_segments(
+        cls, segments: list[Any], token_budget: int
+    ) -> tuple[list[Any], bool]:
+        """Return segments fitting within token_budget while preserving early, middle, and late coverage."""
+        if not segments:
+            return [], False
+
+        formatted = [cls._format_segment_line(seg) for seg in segments]
+        line_tokens = [cls.estimate_tokens(line) + 1 for line in formatted]
+        if sum(line_tokens) <= token_budget:
+            return segments, False
+
+        # Partition into 3 equal thirds (beginning, middle, ending) so long episodes
+        # never lose middle/end content or timestamps.
+        n = len(segments)
+        t1 = max(1, n // 3)
+        t2 = max(t1 + 1, (2 * n) // 3) if n >= 3 else n
+        sections = [
+            (segments[:t1], line_tokens[:t1]),
+            (segments[t1:t2], line_tokens[t1:t2]),
+            (segments[t2:], line_tokens[t2:]),
+        ]
+        non_empty = [(s, lt) for s, lt in sections if s]
+        per_section_budget = max(250, token_budget // max(1, len(non_empty)))
+
+        selected: list[Any] = []
+        for sec_segs, sec_toks in non_empty:
+            sec_total = sum(sec_toks)
+            if sec_total <= per_section_budget:
+                selected.extend(sec_segs)
+                continue
+            avg_tok = max(6, sec_total // max(1, len(sec_segs)))
+            target_count = max(1, per_section_budget // avg_tok)
+            step = max(1.0, len(sec_segs) / target_count)
+            used = 0
+            idx_f = 0.0
+            seen_idx: set[int] = set()
+            while int(idx_f) < len(sec_segs):
+                i = int(idx_f)
+                if i not in seen_idx:
+                    tok = sec_toks[i]
+                    if used + tok > per_section_budget and selected:
+                        break
+                    selected.append(sec_segs[i])
+                    seen_idx.add(i)
+                    used += tok
+                idx_f += step
+
+        return selected, True
+
+    @classmethod
+    def _build_user_prompt(
+        cls,
+        episode_title: str,
+        transcript: EpisodeTranscript,
+        *,
+        max_output_tokens: int | None = None,
+    ) -> str:
+        header = [f"Episode Title: {episode_title}", ""]
+        header_tokens = cls.estimate_tokens("\n".join(header)) + 40
+        budget = max(800, cls.get_user_prompt_token_budget(max_output_tokens) - header_tokens)
+
+        ordered_segments = sorted(
+            list(transcript.segments or []), key=lambda s: s.segment_index
+        )
+        if ordered_segments:
+            chosen, was_sampled = cls._select_bounded_segments(ordered_segments, budget)
+            if was_sampled:
+                header.append(
+                    f"Transcript Segments (sampled {len(chosen)}/{len(ordered_segments)} "
+                    "across start, middle, end; indices & timestamps are exact):"
+                )
+            else:
+                header.append("Transcript Segments:")
+            lines = header + [cls._format_segment_line(seg) for seg in chosen]
+            return "\n".join(lines)
+
+        # Fallback when raw_text exists without segments
+        raw = (transcript.raw_text or "").strip()
+        char_limit = budget * 3
+        if len(raw) > char_limit:
+            third = max(200, char_limit // 3)
+            mid_start = max(third, (len(raw) // 2) - (third // 2))
+            raw = (
+                raw[:third]
+                + "\n[... middle excerpt ...]\n"
+                + raw[mid_start : mid_start + third]
+                + "\n[... ending excerpt ...]\n"
+                + raw[-third:]
+            )
+        header.append("Transcript Text:")
+        header.append(raw)
+        return "\n".join(header)
+
+    @staticmethod
+    def _extract_json_text(raw_json: str) -> str:
+        text = (raw_json or "").strip()
+        if not text:
+            raise LLMOutputValidationError("LLM returned an empty response.")
+        if text.startswith("```"):
+            lines = text.splitlines()
+            if lines and lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            text = "\n".join(lines).strip()
+        if not text.startswith("{"):
+            start = text.find("{")
+            end = text.rfind("}")
+            if start != -1 and end != -1 and end > start:
+                text = text[start : end + 1]
+        return text
+
+    @classmethod
     def validate_and_ground(
+        cls,
         raw_json: str, transcript: EpisodeTranscript, provider_name: str, model_name: str
     ) -> GroundedAnalysisResult:
         try:
-            parsed_dict = json.loads(raw_json)
+            cleaned = cls._extract_json_text(raw_json)
+            parsed_dict = json.loads(cleaned)
             validated = LLMAnalysisOutput.model_validate(parsed_dict)
+        except LLMOutputValidationError:
+            raise
         except (json.JSONDecodeError, ValidationError) as exc:
             raise LLMOutputValidationError(f"Invalid LLM structured output: {exc}")
 

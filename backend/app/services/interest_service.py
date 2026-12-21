@@ -44,28 +44,29 @@ class InterestService:
         self, db: Session, user: User, topics: list[str]
     ) -> list[UserInterest]:
         canonical_topics: list[str] = []
-        seen: set[str] = set()
+        seen_lower: set[str] = set()
         invalid: list[str] = []
 
         for raw in topics:
-            cleaned = raw.strip()
+            cleaned = " ".join(raw.split()).strip()
             if not cleaned:
                 continue
-            key = cleaned.lower()
-            if key not in _ALLOWED_BY_LOWER:
+            if len(cleaned) < 2 or len(cleaned) > 60:
                 invalid.append(cleaned)
                 continue
-            canonical = _ALLOWED_BY_LOWER[key]
-            if canonical not in seen:
-                seen.add(canonical)
-                canonical_topics.append(canonical)
+            key = cleaned.lower()
+            if key in seen_lower:
+                continue
+            seen_lower.add(key)
+            # Use canonical casing for predefined categories; preserve user casing for custom interests
+            canonical = _ALLOWED_BY_LOWER.get(key, cleaned)
+            canonical_topics.append(canonical)
 
         if invalid:
             raise AppException(
-                message=f"Unsupported interest categories: {', '.join(invalid)}",
+                message="Each interest must be between 2 and 60 characters.",
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                code="INVALID_INTEREST_CATEGORY",
-                details={"invalid_categories": invalid},
+                code="INVALID_INTEREST_LENGTH",
             )
 
         db.execute(delete(UserInterest).where(UserInterest.user_id == user.id))
