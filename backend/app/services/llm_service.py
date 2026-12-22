@@ -2,6 +2,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 import json
 import logging
+import re
 import threading
 import time
 from typing import Any
@@ -29,14 +30,16 @@ class LLMProviderError(Exception):
         message: str,
         status_code: int | None = None,
         error_code: str | None = None,
+        failed_generation: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.error_code = error_code
+        self.failed_generation = failed_generation
 
 
-def _extract_provider_error(response: httpx.Response) -> tuple[str, str | None]:
-    """Extract a sanitized error message and optional error code without exposing secrets."""
+def _extract_provider_error(response: httpx.Response) -> tuple[str, str | None, str | None]:
+    """Extract a sanitized error message, optional error code, and optional failed_generation."""
     try:
         body = response.json()
         if isinstance(body, dict):
@@ -45,25 +48,41 @@ def _extract_provider_error(response: httpx.Response) -> tuple[str, str | None]:
                 msg = str(err_obj.get("message") or "").strip()
                 code = err_obj.get("code") or err_obj.get("type")
                 code_str = str(code).strip() if code is not None else None
+                failed_gen = err_obj.get("failed_generation")
+                failed_gen_str = str(failed_gen) if isinstance(failed_gen, str) and failed_gen.strip() else None
                 if msg:
-                    return msg[:300], code_str
+                    return msg[:300], code_str, failed_gen_str
             if isinstance(body.get("message"), str) and body["message"].strip():
-                return body["message"].strip()[:300], None
+                return body["message"].strip()[:300], None, None
     except Exception:
         pass
     raw_text = (response.text or "").strip()
     if raw_text:
-        return raw_text[:200], None
-    return f"HTTP {response.status_code}", None
+        return raw_text[:200], None, None
+    return f"HTTP {response.status_code}", None, None
 
 
-def _parse_retry_after(response: httpx.Response, default_seconds: float, max_seconds: float = 15.0) -> float:
+def _parse_retry_after(
+    response: httpx.Response,
+    default_seconds: float,
+    max_seconds: float = 20.0,
+    err_detail: str = "",
+) -> float:
     raw = response.headers.get("Retry-After")
     if raw:
         try:
             val = float(raw.strip())
             if val > 0:
-                return min(val, max_seconds)
+                return min(val + 0.5, max_seconds)
+        except ValueError:
+            pass
+    # Groq often includes "Please try again in 9.17s" in the 429 error body
+    match = re.search(r"try again in\s+([0-9]+(?:\.[0-9]+)?)\s*s", err_detail, re.IGNORECASE)
+    if match:
+        try:
+            val = float(match.group(1))
+            if val > 0:
+                return min(val + 0.5, max_seconds)
         except ValueError:
             pass
     return min(default_seconds, max_seconds)
@@ -200,6 +219,9 @@ class LLMProvider(ABC):
         raise NotImplementedError
 
 
+_llm_request_lock = threading.Lock()
+
+
 class OpenAICompatibleProvider(LLMProvider):
     def complete_json(self, system_prompt: str, user_prompt: str) -> str:
         settings = get_settings()
@@ -220,6 +242,7 @@ class OpenAICompatibleProvider(LLMProvider):
         model: str | None = None,
         max_tokens: int | None = None,
         temperature: float | None = None,
+        use_json_mode: bool = True,
     ) -> str:
         settings = get_settings()
         api_key = settings.LLM_API_KEY.strip()
@@ -239,9 +262,10 @@ class OpenAICompatibleProvider(LLMProvider):
         payload: dict[str, Any] = {
             "model": (model or settings.LLM_MODEL).strip(),
             "temperature": settings.LLM_CHAT_TEMPERATURE if temperature is None else temperature,
-            "response_format": {"type": "json_object"},
             "messages": messages,
         }
+        if use_json_mode:
+            payload["response_format"] = {"type": "json_object"}
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
 
@@ -259,7 +283,7 @@ class OpenAICompatibleProvider(LLMProvider):
                     content = choices[0].get("message", {}).get("content")
                     return str(content) if content is not None else ""
                 status_code = response.status_code
-                err_detail, err_code = _extract_provider_error(response)
+                err_detail, err_code, failed_gen = _extract_provider_error(response)
                 logger.warning(
                     "LLM provider returned HTTP %s (code=%s) for model=%s: %s",
                     status_code,
@@ -271,12 +295,17 @@ class OpenAICompatibleProvider(LLMProvider):
                     f"LLM API returned HTTP {status_code}: {err_detail}",
                     status_code=status_code,
                     error_code=err_code,
+                    failed_generation=failed_gen,
                 )
                 # Rate limit (429): bounded backoff and retry up to LLM_MAX_RETRIES
                 if status_code == 429:
                     last_err = err
                     if attempt < settings.LLM_MAX_RETRIES:
-                        wait_s = _parse_retry_after(response, default_seconds=float(2 ** (attempt + 1)))
+                        wait_s = _parse_retry_after(
+                            response,
+                            default_seconds=float(2 ** (attempt + 1)),
+                            err_detail=err_detail,
+                        )
                         time.sleep(wait_s)
                         continue
                     llm_health_state.record_failure(err_detail, status_code=status_code, error_code=err_code)
@@ -326,12 +355,13 @@ class OpenAICompatibleProvider(LLMProvider):
 
 SYSTEM_PROMPT = (
     "You are an expert podcast intelligence analyst. Analyze the provided numbered transcript "
-    "segments and return ONLY a valid JSON object with keys: "
-    "summary (string), main_topics (list of strings), key_takeaways (list of strings), "
-    "useful_facts (list of strings), entities (list of strings), topic_tags (list of strings), "
-    "and highlights (list of objects with title, explanation, start_segment_index, "
-    "end_segment_index, key_takeaway, topic, supporting_text). "
-    "NEVER invent timestamps; reference only valid segment indices from the transcript."
+    "segments and return ONLY a single raw JSON object (no markdown fences, no commentary, no "
+    "trailing text) matching this exact structure: "
+    '{"summary": "...", "main_topics": ["..."], "key_takeaways": ["..."], '
+    '"useful_facts": ["..."], "entities": ["..."], "topic_tags": ["..."], '
+    '"highlights": [{"title": "...", "topic": "short 1-4 word topic", "explanation": "...", '
+    '"key_takeaway": "...", "supporting_text": "...", "start_segment_index": 0, "end_segment_index": 1}]}. '
+    "NEVER invent timestamps; reference only valid integer segment indices from the transcript."
 )
 
 
@@ -377,8 +407,9 @@ class LLMAnalysisService:
             "error": None,
         }
 
-    # Conservative total request budget (system + user + max_output_tokens) safely below Groq 8,000 TPM
-    MAX_TOTAL_REQUEST_TOKENS = 6_200
+    # Conservative per-request budget (system + user + max_output_tokens) leaving ~3,800 TPM
+    # headroom below Groq's 8,000 TPM rolling window for organization-level usage.
+    MAX_TOTAL_REQUEST_TOKENS = 4_200
     MESSAGE_FRAMING_OVERHEAD_TOKENS = 80
 
     @staticmethod
@@ -518,21 +549,92 @@ class LLMAnalysisService:
                 text = text[start : end + 1]
         return text
 
+    @staticmethod
+    def _normalize_analysis_payload(
+        parsed_dict: Any, seg_map: dict[int, Any]
+    ) -> Any:
+        """Safely normalize missing defaultable highlight fields before strict Pydantic validation.
+
+        Preserves strict validation for genuinely required fields like summary and highlight.title.
+        """
+        if not isinstance(parsed_dict, dict):
+            return parsed_dict
+
+        normalized = dict(parsed_dict)
+        raw_highlights = normalized.get("highlights")
+        if not isinstance(raw_highlights, list):
+            return normalized
+
+        main_topics = [
+            str(t).strip()
+            for t in (normalized.get("main_topics") or [])
+            if isinstance(t, str) and t.strip()
+        ]
+        topic_tags = [
+            str(t).strip()
+            for t in (normalized.get("topic_tags") or [])
+            if isinstance(t, str) and t.strip()
+        ]
+        candidate_topics = main_topics + topic_tags
+
+        norm_highlights: list[Any] = []
+        for item in raw_highlights:
+            if not isinstance(item, dict):
+                norm_highlights.append(item)
+                continue
+            h = dict(item)
+            title = str(h.get("title") or "").strip()
+            # Keep title strictly required: only normalize secondary fields when title is present
+            if title:
+                h["title"] = title[:300]
+                topic = str(h.get("topic") or "").strip()
+                if not topic:
+                    title_lower = title.lower()
+                    matched_topic = next(
+                        (t for t in candidate_topics if t.lower() in title_lower),
+                        None,
+                    )
+                    topic = (matched_topic or title)[:120]
+                h["topic"] = topic[:120]
+
+                explanation = str(h.get("explanation") or "").strip()
+                key_takeaway = str(h.get("key_takeaway") or "").strip()
+                supporting_text = str(h.get("supporting_text") or "").strip()
+
+                if not supporting_text:
+                    start_idx = h.get("start_segment_index")
+                    seg = seg_map.get(start_idx) if isinstance(start_idx, int) else None
+                    seg_text = str(getattr(seg, "text", "") or "").strip()
+                    supporting_text = seg_text or explanation or title
+                if not explanation:
+                    explanation = key_takeaway or title
+                if not key_takeaway:
+                    key_takeaway = explanation or title
+
+                h["explanation"] = explanation
+                h["key_takeaway"] = key_takeaway
+                h["supporting_text"] = supporting_text
+            norm_highlights.append(h)
+
+        normalized["highlights"] = norm_highlights
+        return normalized
+
     @classmethod
     def validate_and_ground(
         cls,
         raw_json: str, transcript: EpisodeTranscript, provider_name: str, model_name: str
     ) -> GroundedAnalysisResult:
+        seg_map = {seg.segment_index: seg for seg in transcript.segments}
         try:
             cleaned = cls._extract_json_text(raw_json)
             parsed_dict = json.loads(cleaned)
-            validated = LLMAnalysisOutput.model_validate(parsed_dict)
+            normalized = cls._normalize_analysis_payload(parsed_dict, seg_map)
+            validated = LLMAnalysisOutput.model_validate(normalized)
         except LLMOutputValidationError:
             raise
         except (json.JSONDecodeError, ValidationError) as exc:
             raise LLMOutputValidationError(f"Invalid LLM structured output: {exc}")
 
-        seg_map = {seg.segment_index: seg for seg in transcript.segments}
         grounded_highlights: list[GroundedHighlight] = []
 
         for h in validated.highlights:
@@ -578,6 +680,43 @@ class LLMAnalysisService:
             highlights=grounded_highlights,
         )
 
+    def _repair_json_once(self, malformed_text: str, error_hint: str) -> str:
+        """Bounded single recovery call sending ONLY the malformed draft (never the full transcript)."""
+        settings = get_settings()
+        snippet = (malformed_text or "").strip()[:3500]
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "Fix the malformed JSON below so it is a single valid JSON object matching: "
+                    '{"summary": str, "main_topics": [str], "key_takeaways": [str], '
+                    '"useful_facts": [str], "entities": [str], "topic_tags": [str], '
+                    '"highlights": [{"title": str, "topic": str, "explanation": str, '
+                    '"key_takeaway": str, "supporting_text": str, '
+                    '"start_segment_index": int, "end_segment_index": int}]}. '
+                    "Preserve existing content; do not invent timestamps or facts. Output raw JSON only."
+                ),
+            },
+            {
+                "role": "user",
+                "content": f"Validation error: {error_hint[:250]}\n\nMalformed JSON:\n{snippet}",
+            },
+        ]
+        if isinstance(self._provider, OpenAICompatibleProvider):
+            return self._provider.complete_chat_json(
+                messages=messages,
+                model=settings.LLM_MODEL,
+                max_tokens=settings.LLM_ANALYSIS_MAX_TOKENS,
+                temperature=0.0,
+                use_json_mode=False,
+            )
+        return self._provider.complete_chat_json(
+            messages=messages,
+            model=settings.LLM_MODEL,
+            max_tokens=settings.LLM_ANALYSIS_MAX_TOKENS,
+            temperature=0.0,
+        )
+
     def analyze_transcript(
         self, episode_title: str, transcript: EpisodeTranscript
     ) -> GroundedAnalysisResult:
@@ -587,13 +726,47 @@ class LLMAnalysisService:
                 "LLM_API_KEY is not configured in backend environment variables."
             )
         user_prompt = self._build_user_prompt(episode_title, transcript)
-        raw_json = self._provider.complete_json(SYSTEM_PROMPT, user_prompt)
-        return self.validate_and_ground(
-            raw_json=raw_json,
-            transcript=transcript,
-            provider_name=settings.LLM_PROVIDER,
-            model_name=settings.LLM_MODEL,
-        )
+        with _llm_request_lock:
+            try:
+                raw_json = self._provider.complete_json(SYSTEM_PROMPT, user_prompt)
+            except LLMProviderError as exc:
+                # If Groq returned json_validate_failed with a failed_generation payload,
+                # try validating it directly first, then at most one concise JSON repair call.
+                if exc.error_code == "json_validate_failed" and exc.failed_generation:
+                    try:
+                        return self.validate_and_ground(
+                            raw_json=exc.failed_generation,
+                            transcript=transcript,
+                            provider_name=settings.LLM_PROVIDER,
+                            model_name=settings.LLM_MODEL,
+                        )
+                    except LLMOutputValidationError as val_exc:
+                        repaired = self._repair_json_once(exc.failed_generation, str(val_exc))
+                        return self.validate_and_ground(
+                            raw_json=repaired,
+                            transcript=transcript,
+                            provider_name=settings.LLM_PROVIDER,
+                            model_name=settings.LLM_MODEL,
+                        )
+                raise
+
+            try:
+                return self.validate_and_ground(
+                    raw_json=raw_json,
+                    transcript=transcript,
+                    provider_name=settings.LLM_PROVIDER,
+                    model_name=settings.LLM_MODEL,
+                )
+            except LLMOutputValidationError as val_exc:
+                if not (raw_json or "").strip():
+                    raise
+                repaired = self._repair_json_once(raw_json, str(val_exc))
+                return self.validate_and_ground(
+                    raw_json=repaired,
+                    transcript=transcript,
+                    provider_name=settings.LLM_PROVIDER,
+                    model_name=settings.LLM_MODEL,
+                )
 
 
 llm_analysis_service = LLMAnalysisService()

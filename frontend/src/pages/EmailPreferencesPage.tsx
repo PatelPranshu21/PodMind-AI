@@ -17,15 +17,27 @@ import type {
   EmailDigestPreference,
 } from "../types/api";
 
-const COMMON_TIMEZONES = [
+function detectBrowserTimezone(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return tz && tz.includes("/") ? tz : "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+const BASE_TIMEZONES = [
   "UTC",
+  "Asia/Kolkata",
   "America/New_York",
   "America/Chicago",
   "America/Denver",
   "America/Los_Angeles",
   "Europe/London",
   "Europe/Berlin",
-  "Asia/Kolkata",
+  "Europe/Paris",
+  "Asia/Dubai",
+  "Asia/Singapore",
   "Asia/Tokyo",
   "Australia/Sydney",
 ];
@@ -54,10 +66,15 @@ export function EmailPreferencesPage() {
   // Form state
   const [enabled, setEnabled] = useState(false);
   const [frequency, setFrequency] = useState<"daily" | "weekly">("daily");
+  const detectedTz = detectBrowserTimezone();
   const [deliveryTime, setDeliveryTime] = useState("08:00");
-  const [timezone, setTimezone] = useState("UTC");
+  const [timezone, setTimezone] = useState(detectedTz);
   const [weeklyDay, setWeeklyDay] = useState("monday");
   const [maxRecs, setMaxRecs] = useState(5);
+
+  const timezoneOptions = Array.from(new Set([detectedTz, timezone, ...BASE_TIMEZONES])).filter(
+    Boolean
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -69,7 +86,7 @@ export function EmailPreferencesPage() {
         setEnabled(p.enabled);
         setFrequency(p.frequency);
         setDeliveryTime(p.delivery_time);
-        setTimezone(p.timezone);
+        setTimezone(!p.enabled && p.timezone === "UTC" ? detectedTz : p.timezone);
         setWeeklyDay(p.weekly_day);
         setMaxRecs(p.max_recommendations);
       }
@@ -207,7 +224,7 @@ export function EmailPreferencesPage() {
                     onChange={(e) => setTimezone(e.target.value)}
                     className="mt-1.5 w-full rounded-lg border border-slate-700 bg-[#050814] px-3 py-2 text-sm text-white"
                   >
-                    {COMMON_TIMEZONES.map((tz) => (
+                    {timezoneOptions.map((tz) => (
                       <option key={tz} value={tz}>
                         {tz}
                       </option>

@@ -267,3 +267,41 @@ def test_asia_kolkata_5pm_schedule_and_restart_safety():
     due_at, period_key = EmailDigestService.is_due_for_delivery(pref, at_5pm)
     assert due_at is True
     assert period_key == "daily:2026-12-21"
+
+
+def test_multi_user_independent_timezones_daily_and_weekly_schedules():
+    # User A: Daily 17:00 Asia/Kolkata (UTC+5:30) -> due at 11:30 UTC
+    pref_a = _make_pref(uuid4())
+    pref_a.frequency = "daily"
+    pref_a.delivery_time = "17:00"
+    pref_a.timezone = "Asia/Kolkata"
+
+    # User B: Daily 08:00 America/New_York (EST UTC-5 in Dec) -> due at 13:00 UTC
+    pref_b = _make_pref(uuid4())
+    pref_b.frequency = "daily"
+    pref_b.delivery_time = "08:00"
+    pref_b.timezone = "America/New_York"
+
+    # User C: Weekly Monday 21:30 Europe/London (GMT UTC+0 in Dec) -> due Mon 21:30 UTC
+    pref_c = _make_pref(uuid4())
+    pref_c.frequency = "weekly"
+    pref_c.weekly_day = "monday"
+    pref_c.delivery_time = "21:30"
+    pref_c.timezone = "Europe/London"
+
+    # At Monday 12:00 UTC: A is due (17:30 IST), B is NOT due (07:00 EST), C is NOT due (12:00 GMT)
+    t1 = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
+    assert EmailDigestService.is_due_for_delivery(pref_a, t1)[0] is True
+    assert EmailDigestService.is_due_for_delivery(pref_b, t1)[0] is False
+    assert EmailDigestService.is_due_for_delivery(pref_c, t1)[0] is False
+
+    # At Monday 21:30 UTC: A, B, and C are all due; C gets ISO week key
+    t2 = datetime(2026, 12, 21, 21, 30, tzinfo=timezone.utc)
+    assert EmailDigestService.is_due_for_delivery(pref_b, t2)[0] is True
+    due_c, key_c = EmailDigestService.is_due_for_delivery(pref_c, t2)
+    assert due_c is True
+    assert key_c.startswith("weekly:2026-W")
+
+    # At Tuesday 21:30 UTC: Weekly Monday user C is NOT due
+    t3 = datetime(2026, 12, 22, 21, 30, tzinfo=timezone.utc)
+    assert EmailDigestService.is_due_for_delivery(pref_c, t3)[0] is False

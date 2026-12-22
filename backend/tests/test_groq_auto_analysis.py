@@ -93,7 +93,7 @@ def test_long_transcript_bounded_prompt_preserves_early_middle_late_segments():
         + LLMAnalysisService.estimate_tokens(prompt)
         + 1536
     )
-    assert total_est_tokens <= 6500
+    assert total_est_tokens <= 4500
     assert "sampled" in prompt
     # Early, middle, and late segments must all be represented
     assert "[0] [0.0s-9.0s]" in prompt
@@ -165,11 +165,122 @@ def test_validate_and_ground_rejects_empty_response():
         )
 
 
+def test_validate_and_ground_normalizes_missing_highlight_topic_and_optional_fields():
+    segments = _make_segments(10, text_len=20)
+    transcript = _make_transcript(segments=segments)
+    payload = json.dumps(
+        {
+            "summary": "Episode summary",
+            "main_topics": ["AI Agents"],
+            "highlights": [
+                {
+                    "title": "Why AI Agents Matter",
+                    "start_segment_index": 2,
+                    "end_segment_index": 4,
+                    # topic, explanation, key_takeaway, supporting_text intentionally omitted
+                }
+            ],
+        }
+    )
+    res = LLMAnalysisService.validate_and_ground(
+        raw_json=payload,
+        transcript=transcript,
+        provider_name="openai_compatible",
+        model_name="openai/gpt-oss-20b",
+    )
+    assert len(res.highlights) == 1
+    h = res.highlights[0]
+    assert h.title == "Why AI Agents Matter"
+    assert h.topic == "AI Agents"
+    assert h.start_seconds == 20.0
+    assert h.end_seconds == 49.0
+    assert "Segment 2 content" in h.supporting_text
+
+
+def test_validate_and_ground_rejects_invalid_json_and_missing_required_title():
+    transcript = _make_transcript()
+    with _assert_raises(LLMOutputValidationError):
+        LLMAnalysisService.validate_and_ground(
+            raw_json="{not valid json",
+            transcript=transcript,
+            provider_name="openai_compatible",
+            model_name="openai/gpt-oss-20b",
+        )
+
+    missing_title = json.dumps(
+        {
+            "summary": "Episode summary",
+            "highlights": [{"topic": "AI", "explanation": "Missing title"}],
+        }
+    )
+    with _assert_raises(LLMOutputValidationError):
+        LLMAnalysisService.validate_and_ground(
+            raw_json=missing_title,
+            transcript=transcript,
+            provider_name="openai_compatible",
+            model_name="openai/gpt-oss-20b",
+        )
+
+
+def test_validate_and_ground_handles_surrounding_explanatory_text():
+    transcript = _make_transcript(segments=_make_segments(5, text_len=20))
+    wrapped = 'Here is the analysis:\n{"summary": "Clean summary", "main_topics": ["AI"], "highlights": []}\nHope this helps!'
+    res = LLMAnalysisService.validate_and_ground(
+        raw_json=wrapped,
+        transcript=transcript,
+        provider_name="openai_compatible",
+        model_name="openai/gpt-oss-20b",
+    )
+    assert res.summary == "Clean summary"
+    assert res.main_topics == ["AI"]
+
+
+def test_analyze_transcript_recovers_from_groq_json_validate_failed_without_resending_transcript():
+    transcript = _make_transcript(segments=_make_segments(5, text_len=20))
+    mock_provider = MagicMock()
+    # First call fails with Groq json_validate_failed containing a truncated JSON draft
+    mock_provider.complete_json.side_effect = LLMProviderError(
+        "LLM API returned HTTP 400: Failed to validate JSON.",
+        status_code=400,
+        error_code="json_validate_failed",
+        failed_generation='{"summary": "Draft summary", "highlights": [',
+    )
+    # Bounded repair call returns valid JSON (must NOT contain the full transcript)
+    mock_provider.complete_chat_json.return_value = json.dumps(
+        {
+            "summary": "Draft summary",
+            "main_topics": ["AI"],
+            "highlights": [
+                {
+                    "title": "Recovered Highlight",
+                    "topic": "AI",
+                    "explanation": "Explained clearly",
+                    "key_takeaway": "Takeaway",
+                    "supporting_text": "Segment 1 content",
+                    "start_segment_index": 1,
+                    "end_segment_index": 2,
+                }
+            ],
+        }
+    )
+    svc = LLMAnalysisService(provider=mock_provider)
+    with patch("app.services.llm_service.get_settings", return_value=_fake_settings()):
+        res = svc.analyze_transcript("Test Ep", transcript)
+
+    assert res.summary == "Draft summary"
+    assert len(res.highlights) == 1
+    assert res.highlights[0].start_seconds == 10.0
+    assert mock_provider.complete_chat_json.call_count == 1
+    repair_user_msg = mock_provider.complete_chat_json.call_args.kwargs["messages"][1]["content"]
+    assert "Transcript Segments:" not in repair_user_msg
+
+
 # ---------------------------------------------------------------------------
 # 2. Groq 429, 400/401/413, and timeout handling tests (mocked httpx)
 # ---------------------------------------------------------------------------
 def _fake_settings(max_retries: int = 2):
     return SimpleNamespace(
+        LLM_PROVIDER="openai_compatible",
         LLM_API_KEY="test-key-never-logged",
         LLM_BASE_URL="https://api.groq.com/openai/v1",
         LLM_MODEL="openai/gpt-oss-20b",
@@ -205,7 +316,38 @@ def test_groq_429_uses_bounded_backoff_and_succeeds_on_retry():
 
     assert out == '{"status":"ok"}'
     assert mock_post.call_count == 2
-    mock_sleep.assert_called_once_with(1.0)
+    mock_sleep.assert_called_once_with(1.5)
+
+
+def test_groq_tpm_429_parses_retry_after_from_body_and_recovers():
+    provider = OpenAICompatibleProvider()
+    req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    resp_429 = httpx.Response(
+        429,
+        request=req,
+        json={
+            "error": {
+                "message": "Rate limit reached for model openai/gpt-oss-20b on TPM. Please try again in 9.17s.",
+                "code": "rate_limit_exceeded",
+            }
+        },
+    )
+    resp_200 = httpx.Response(
+        200,
+        request=req,
+        json={"choices": [{"message": {"content": '{"status":"ok"}'}}]},
+    )
+
+    with (
+        patch("app.services.llm_service.get_settings", return_value=_fake_settings(max_retries=2)),
+        patch("app.services.llm_service.httpx.Client.post", side_effect=[resp_429, resp_200]) as mock_post,
+        patch("app.services.llm_service.time.sleep") as mock_sleep,
+    ):
+        out = provider.complete_json("sys", "user")
+
+    assert out == '{"status":"ok"}'
+    assert mock_post.call_count == 2
+    mock_sleep.assert_called_once_with(9.67)
 
 
 def test_groq_400_and_401_and_413_fail_fast_without_retrying():
